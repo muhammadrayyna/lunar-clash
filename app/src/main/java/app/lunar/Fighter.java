@@ -103,6 +103,15 @@ final class Fighter {
     final int[] buf = new int[NB];
     final int[] sfx = new int[6];
     int nsfx;
+    // visual: squash/stretch, miring, bayangan gerak, transisi antar frame
+    float vsx = 1f, vsy = 1f, vrot;
+    final float[] tx = new float[8], ty = new float[8], tsx = new float[8], tsy = new float[8], trot = new float[8];
+    final int[] tface = new int[8], tAge = new int[8];
+    final String[] tFrame = new String[8];
+    int tIdx;
+    String curFrame, prevFrame;
+    int frameT;
+    float jit;
     // AI
     private int aiT, aiHold, aiPress, aiPressT;
 
@@ -128,6 +137,11 @@ final class Fighter {
         aiT = aiHold = aiPress = aiPressT = 0;
         for (int i = 0; i < NB; i++) buf[i] = 0;
         nsfx = 0;
+        vsx = vsy = 1f;
+        vrot = 0f;
+        for (int i = 0; i < 8; i++) tAge[i] = 99;
+        curFrame = prevFrame = null;
+        frameT = 99;
     }
 
     private void snd(int id) {
@@ -288,6 +302,8 @@ final class Fighter {
             state = JUMP;
             vy = -21f;
             vx = dir * 7f;
+            vsx = 1.18f;
+            vsy = 0.8f;
             airUsed = false;
             snd(Snd.JUMP);
             return true;
@@ -307,10 +323,93 @@ final class Fighter {
         y = GROUND;
         vy = 0;
         landed = true;
+        vsx = 1.22f;
+        vsy = 0.78f;
         snd(Snd.LAND);
     }
 
     void tick() {
+        tick0();
+        visual();
+    }
+
+    private void visual() {
+        float tsx0 = 1f, tsy0 = 1f, tr = 0f;
+        boolean pv = false;
+        jit = 0f;
+        switch (state) {
+            case IDLE:
+                tsy0 = 1f + 0.014f * (float) Math.sin(anim * 0.13f);
+                tsx0 = 1f - 0.007f * (float) Math.sin(anim * 0.13f);
+                break;
+            case WALK: {
+                int dir = ((in & BR) != 0 ? 1 : 0) - ((in & BL) != 0 ? 1 : 0);
+                tsy0 = 1f + 0.03f * Math.abs((float) Math.sin(anim * 0.4f));
+                tr = (dir == face ? 6f : -3f) * face;
+                break;
+            }
+            case JUMP:
+                tsy0 = 1f + Math.min(0.12f, Math.abs(vy) * 0.007f);
+                tsx0 = 1f / (float) Math.sqrt(tsy0);
+                tr = vx * 0.6f;
+                break;
+            case DASH:
+                tsx0 = 1.08f;
+                tsy0 = 0.94f;
+                tr = (backDash ? -6f : 10f) * face;
+                break;
+            case ATK: {
+                Mv m = MV[mv];
+                int fi = frameIdx();
+                if (m.act[fi]) {
+                    tsx0 = 1.05f;
+                    tsy0 = 0.97f;
+                }
+                if (m.lunge[fi] >= 3f) tr = 5f * face;
+                break;
+            }
+            case HIT:
+            case BLOCK:
+                jit = (anim & 1) == 0 ? -3f : 3f;
+                tr = -5f * face;
+                break;
+            case LAUNCH:
+                tr = Math.max(-35f, Math.min(35f, vy * 1.8f)) * face;
+                pv = true;
+                break;
+            default:
+                break;
+        }
+        vsx += (tsx0 - vsx) * 0.3f;
+        vsy += (tsy0 - vsy) * 0.3f;
+        vrot += (tr - vrot) * 0.35f;
+        if (!pv && state != LAUNCH && Math.abs(vrot) < 0.05f) vrot = 0f;
+        String fr = frame();
+        if (curFrame == null) curFrame = fr;
+        if (!fr.equals(curFrame)) {
+            prevFrame = curFrame;
+            curFrame = fr;
+            frameT = 0;
+        } else if (frameT < 99) {
+            frameT++;
+        }
+        for (int i = 0; i < 8; i++) if (tAge[i] < 99) tAge[i]++;
+        boolean trail = state == DASH || (state == ATK && (MV[mv].lunge[frameIdx()] >= 3f || (mv == M_D && tick >= 14)))
+                || (state == LAUNCH && Math.abs(vx) > 6f);
+        if (trail && (anim & 1) == 0) {
+            tIdx = (tIdx + 1) & 7;
+            tx[tIdx] = x;
+            ty[tIdx] = y;
+            tsx[tIdx] = vsx;
+            tsy[tIdx] = vsy;
+            trot[tIdx] = vrot;
+            tface[tIdx] = face;
+            tFrame[tIdx] = fr;
+            tAge[tIdx] = 0;
+        }
+    }
+
+    private void tick0() {
         anim++;
         if (flash > 0) flash--;
         if (inv > 0) inv--;

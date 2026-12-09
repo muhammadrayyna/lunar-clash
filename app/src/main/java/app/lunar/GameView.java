@@ -63,6 +63,13 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         int owner, life;
     }
 
+    static final class Fx {
+        String n;
+        float x, y, s0, s1;
+        int life, max, idx;
+        boolean flip, add;
+    }
+
     static final class Part {
         float x, y, vx, vy, size;
         int life, max, color, type;
@@ -70,6 +77,8 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
 
     private final List<Proj> projs = new ArrayList<>();
     private final List<Part> parts = new ArrayList<>();
+    private final List<Fx> fxs = new ArrayList<>();
+    private final Paint[] fxAdd = new Paint[2], fxNorm = new Paint[2];
     private List<Btn> btns = new ArrayList<>();
     private final List<Btn> nextBtns = new ArrayList<>();
     private static final Fighter.Mv PROJ_MV = new Fighter.Mv();
@@ -112,6 +121,9 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         Fighter.atlas = atlas;
         for (int i = 0; i < 4; i++) spr[i] = mkSprPaint(i >= 2, (i & 1) == 1);
         for (int i = 0; i < 2; i++) {
+            fxAdd[i] = mkSprPaint(i == 1, false);
+            fxAdd[i].setXfermode(new PorterDuffXfermode(PorterDuff.Mode.ADD));
+            fxNorm[i] = mkSprPaint(i == 1, false);
             prevP[i] = mkSprPaint(i == 1, false);
             Paint g = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
             float r = i == 0 ? 255f : 90f, gg = i == 0 ? 90f : 220f, b = i == 0 ? 120f : 255f;
@@ -379,6 +391,7 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         paused = false;
         projs.clear();
         parts.clear();
+        fxs.clear();
         p1.reset(cx() - 330f, 1);
         p2.reset(cx() + 330f, -1);
         p1.wins = p2.wins = 0;
@@ -404,6 +417,7 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         p2.meter = m2 * 0.5f;
         projs.clear();
         parts.clear();
+        fxs.clear();
         timer = 99 * 60;
         phase = INTRO;
         pt = 0;
@@ -455,6 +469,7 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         if (paused) return;
         pt++;
         updateCam(false);
+        stepFx();
         stepParts();
         switch (phase) {
             case INTRO:
@@ -579,6 +594,7 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         j.vx = f.face * 13f;
         j.life = 90;
         projs.add(j);
+        fx("vs6", j.x - f.face * 20f, j.y, 1.4f, 2.2f, 9, f.face < 0, true, idx);
     }
 
     private void stepProjs(boolean live) {
@@ -622,7 +638,6 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         if (!blocked) {
             shake = Math.max(shake, Math.min(16f, 4f + d * 0.12f));
             camKick = Math.min(0.08f, camKick + 0.03f + d * 0.0004f);
-            slashFx(cxp, cyp, a.face);
         }
     }
 
@@ -643,14 +658,14 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
             q.color = blocked ? 0xFF9FD8FF : (rnd.nextBoolean() ? 0xFFFFFFFF : 0xFFFF5A4A);
             parts.add(q);
         }
-        Part r = new Part();
-        r.x = x;
-        r.y = y;
-        r.life = r.max = 10;
-        r.size = 20f * big;
-        r.type = 2;
-        r.color = blocked ? 0xFF9FD8FF : 0xFFFFFFFF;
-        parts.add(r);
+        if (blocked) {
+            fx("vi2", x, y, 1.0f, 2.2f, 10, false, true, 1);
+        } else {
+            fx("vi1", x, y, 1.3f * big, 2.4f * big, 9, false, true, 0);
+            fx("vi2", x, y, 1.0f * big, 2.8f * big, 12, false, true, 0);
+            fx("vi3", x, y, 1.2f * big, 2.2f * big, 14, false, true, 0);
+            if (big > 1.2f) fx("vi5", x, y, 1.4f, 3.2f, 11, false, true, 0);
+        }
     }
 
     private void slashFx(float x, float y, int face) {
@@ -697,9 +712,22 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
                 }
             }
             f.nsfx = 0;
+            if (f.actStart >= 0) {
+                int fi = f.actStart;
+                f.actStart = -1;
+                vfxAttack(f, fi);
+            }
             if (f.landed) {
                 f.landed = false;
                 dust(f.x, Fighter.GROUND, 6);
+                fx("vi7", f.x, Fighter.GROUND - 40f, 1.4f, 2.4f, 14, false, false, f.side);
+            }
+            if (f.state == Fighter.ATK && f.mv == Fighter.M_D && f.tick == 2) {
+                fx("vs5", f.x, f.y - 130f, 2.4f, 3.4f, 40, false, true, f.side);
+            }
+            if (f.state == Fighter.DASH && f.tick == 1) {
+                int mvd = f.backDash ? -f.face : f.face;
+                fx("vi0", f.x - mvd * 90f, f.y - 110f, 2.2f, 3.0f, 10, mvd < 0, true, f.side);
             }
             if (f.state == Fighter.DASH && f.tick == 1) dust(f.x, Fighter.GROUND, 5);
             if (f.state == Fighter.DASH && f.tick < 12) {
@@ -760,6 +788,61 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         float lo = stageL + Fighter.HALF, hi = stageR - Fighter.HALF;
         if (f.x < lo) f.x = lo;
         if (f.x > hi) f.x = hi;
+    }
+
+    private void stepFx() {
+        for (int i = fxs.size() - 1; i >= 0; i--) {
+            if (--fxs.get(i).life <= 0) fxs.remove(i);
+        }
+    }
+
+    private void fx(String n, float x, float y, float s0, float s1, int life, boolean flip, boolean add, int idx) {
+        Fx v = new Fx();
+        v.n = n;
+        v.x = x;
+        v.y = y;
+        v.s0 = s0;
+        v.s1 = s1;
+        v.life = v.max = life;
+        v.flip = flip;
+        v.add = add;
+        v.idx = idx;
+        fxs.add(v);
+    }
+
+    private void vfxAttack(Fighter f, int fi) {
+        int d = f.face, idx = f.side;
+        boolean fl = d < 0;
+        float x = f.x, y = f.y;
+        switch (f.mv) {
+            case Fighter.M_A1:
+                fx("vs4", x + d * 150f, y - 140f, 2.0f, 2.7f, 9, fl, true, idx);
+                break;
+            case Fighter.M_A2:
+                fx("vs1", x + d * 80f, y - 200f, 2.6f, 3.1f, 10, fl, true, idx);
+                break;
+            case Fighter.M_A3:
+                fx("vs0", x + d * 120f, y - 110f, 2.6f, 3.2f, 10, fl, true, idx);
+                break;
+            case Fighter.M_B:
+                if (fi == 1) fx("vs2", x + d * 90f, y - 210f, 2.6f, 3.1f, 10, fl, true, idx);
+                else fx("vs3", x + d * 120f, y - 120f, 2.4f, 3.1f, 11, fl, true, idx);
+                break;
+            case Fighter.M_D:
+                if (fi == 1) fx("vs2", x + d * 90f, y - 210f, 2.6f, 3.2f, 10, fl, true, idx);
+                else if (fi == 2) fx("vs3", x + d * 120f, y - 120f, 2.4f, 3.2f, 11, fl, true, idx);
+                else {
+                    fx("vs6", x + d * 190f, y - 140f, 2.4f, 3.6f, 12, fl, true, idx);
+                    fx("vi6", x + d * 280f, y - 140f, 2.0f, 3.6f, 12, fl, true, idx);
+                    fx("vi5", x + d * 300f, y - 140f, 1.6f, 3.0f, 10, fl, true, idx);
+                }
+                break;
+            case Fighter.M_AIR:
+                fx("vs2", x + d * 100f, y - 110f, 2.4f, 3.0f, 10, fl, true, idx);
+                break;
+            default:
+                break;
+        }
     }
 
     private void stepParts() {
@@ -829,6 +912,7 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         drawGround(c);
         drawFighters(c);
         drawProjs(c);
+        drawFx(c);
         drawParts(c);
         c.restore();
         c.save();
@@ -934,11 +1018,13 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         c.drawOval(f.x - sw2, Fighter.GROUND - 8f, f.x + sw2, Fighter.GROUND + 12f, p);
         boolean ultAura = f.state == Fighter.ATK && f.mv == Fighter.M_D && f.tick < 34;
         if (ultAura) {
-            addP.setStyle(Paint.Style.FILL);
-            for (int i = 0; i < 3; i++) {
-                addP.setColor(0xFF301018);
-                c.drawCircle(f.x, f.y - 130f, 130f + i * 28f + (f.tick % 6) * 3f, addP);
-            }
+            c.save();
+            c.translate(f.x, f.y - 130f);
+            c.rotate(f.anim * 9f);
+            fxAdd[idx].setAlpha(140);
+            atlas.draw(c, "vs5", 0f, 0f, 2.6f + (f.tick % 6) * 0.05f, false, fxAdd[idx]);
+            fxAdd[idx].setAlpha(255);
+            c.restore();
         }
         for (int i = 0; i < 8; i++) {
             if (f.tAge[i] >= 14 || f.tFrame[i] == null) continue;
@@ -947,13 +1033,13 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         }
         boolean blink = f.inv > 0 && f.state != Fighter.ATK && (f.anim & 2) == 0 && f.state != Fighter.DASH && f.state != Fighter.KO;
         if (!blink) {
-            boolean pv = f.state == Fighter.LAUNCH;
+            boolean pv = f.state == Fighter.LAUNCH || f.state == Fighter.DOWN || f.state == Fighter.KO;
             if (f.prevFrame != null && f.frameT < 4 && f.state != Fighter.KO) {
                 prevP[idx].setAlpha((int) ((1f - f.frameT / 4f) * 170f));
-                spriteAt(c, f.prevFrame, f.x + f.jit, f.y, f.vsx, f.vsy, f.vrot, pv, f.face < 0, prevP[idx]);
+                spriteAt(c, f.prevFrame, f.x + f.jit, f.y + f.voy, f.vsx, f.vsy, f.vrot, pv, f.face < 0, prevP[idx]);
             }
             Paint pp = spr[idx * 2 + (f.flash > 0 ? 1 : 0)];
-            spriteAt(c, f.frame(), f.x + f.jit, f.y, f.vsx, f.vsy, f.vrot, pv, f.face < 0, pp);
+            spriteAt(c, f.frame(), f.x + f.jit, f.y + f.voy, f.vsx, f.vsy, f.vrot, pv, f.face < 0, pp);
         }
         if (f.guarding || f.state == Fighter.BLOCK) {
             addP.setStyle(Paint.Style.STROKE);
@@ -967,17 +1053,22 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
 
     private void drawProjs(Canvas c) {
         for (Proj j : projs) {
-            float d = j.vx > 0 ? 1f : -1f;
-            // busur merah menyala (additif) + inti terang
-            for (int k = 0; k < 3; k++) {
-                addP.setStyle(Paint.Style.STROKE);
-                addP.setStrokeWidth(26f - k * 8f);
-                addP.setColor(k == 0 ? 0xFF701020 : k == 1 ? 0xFFD02840 : 0xFFFFC8C8);
-                c.drawArc(j.x - 70f, j.y - 110f, j.x + 70f, j.y + 110f, d > 0 ? -55f : 125f, 110f, false, addP);
-            }
-            addP.setStyle(Paint.Style.FILL);
-            addP.setColor(0xFF402028);
-            c.drawCircle(j.x - d * 50f, j.y, 40f, addP);
+            boolean fl = j.vx < 0;
+            float d = fl ? -1f : 1f;
+            fxAdd[j.owner].setAlpha(150);
+            atlas.draw(c, "vi0", j.x - d * 120f, j.y, 2.4f, fl, fxAdd[j.owner]);
+            fxAdd[j.owner].setAlpha(255);
+            atlas.draw(c, "vs0", j.x, j.y, 2.6f, fl, fxAdd[j.owner]);
+        }
+    }
+
+    private void drawFx(Canvas c) {
+        for (Fx v : fxs) {
+            float a = v.life / (float) v.max;
+            Paint pp = v.add ? fxAdd[v.idx] : fxNorm[v.idx];
+            pp.setAlpha((int) (255f * Math.min(1f, a * 1.8f)));
+            atlas.draw(c, v.n, v.x, v.y, v.s0 + (v.s1 - v.s0) * (1f - a), v.flip, pp);
+            pp.setAlpha(255);
         }
     }
 

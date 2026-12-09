@@ -10,7 +10,7 @@ final class Fighter {
     static final int IDLE = 0, WALK = 1, JUMP = 2, ATK = 3, HIT = 4, BLOCK = 5, LAUNCH = 6, DOWN = 7, KO = 8, WIN = 9, DASH = 10;
     static final int BL = 1, BR = 2, BU = 4, BA = 8, BB = 16, BC = 32, BD = 64, BDASH = 128, BGUARD = 256;
     static final int NB = 9;
-    static final float GROUND = 760f, SW = 0.8f, HALF = 38f, BODY = 250f, GRAV = 1.05f;
+    static final float GROUND = 760f, SW = 1.1f, HIT_SCALE = 0.8f, HALF = 38f, BODY = 250f, GRAV = 1.05f;
     static final int M_A1 = 0, M_A2 = 1, M_A3 = 2, M_B = 3, M_C = 4, M_D = 5, M_AIR = 6;
     static final int MAXHP = 1000;
     static Atlas atlas;
@@ -69,28 +69,28 @@ final class Fighter {
     static final Mv[] MV = new Mv[7];
 
     static {
-        // A1: tusukan lurus (frame cb1)
-        MV[M_A1] = mk("cb0,cb1,cb4", "4,8,7", "0,1,0", "0,40,0", "2,4,0", -215, -105, 0, 5, 20, 13, 5, Snd.SWING);
-        // A2: tebasan busur ke atas (cb2)
-        MV[M_A2] = mk("cb4,cb2,cb4", "3,9,7", "0,1,0", "0,55,0", "1,2,0", -330, -100, 0, 6, 24, 14, 6, Snd.SWING);
-        // A3: sapuan horizontal (cb3), menjatuhkan lawan
-        MV[M_A3] = mk("cb4,cb3,cb4", "3,10,10", "0,1,0", "0,70,0", "1,3,0", -250, -40, -11, 9, 0, 18, 8, Snd.SWING2);
-        // B: busur besar (sk2)
-        MV[M_B] = mk("sk0,sk2,sk4", "10,9,13", "0,1,0", "0,95,0", "0,3,0", -330, -50, -10, 10, 0, 20, 9, Snd.SWING2);
-        // C: tebasan merah yang melesat (proyektil keluar di frame cb1)
-        MV[M_C] = mk("cb0,cb1,cb4", "6,10,9", "0,0,0", "0,0,0", "0,0,0", -200, -100, 0, 0, 0, 0, 0, Snd.PROJ);
+        // A1: tusukan lurus (frame cb2 = tombak lurus ke depan)
+        MV[M_A1] = mk("cb1,cb2,cb1", "4,7,7", "0,1,0", "0,40,0", "2,4,0", -215, -70, 0, 5, 20, 13, 5, Snd.SWING);
+        // A2: tebasan ke atas (cb3 = tombak naik diagonal)
+        MV[M_A2] = mk("cb0,cb3,cb4,cb0", "3,6,6,6", "0,1,0,0", "0,55,0,0", "1,3,0,0", -330, -90, 0, 6, 24, 14, 6, Snd.SWING);
+        // A3: sapuan rendah (cb6 = sapuan bendera ke depan), menjatuhkan lawan
+        MV[M_A3] = mk("cb5,cb6,cb7,cb0", "4,8,6,5", "0,1,0,0", "0,70,0,0", "1,3,0,0", -230, -20, -11, 9, 0, 18, 8, Snd.SWING2);
+        // B: dua tebasan (sr1 lalu sr2), yang kedua menjatuhkan
+        MV[M_B] = mk("sr0,sr1,sr2,cb0", "10,5,6,12", "0,1,1,0", "0,45,70,0", "0,3,3,0", -330, -30, -10, 10, 24, 20, 8, Snd.SWING2);
+        // C: tusukan lalu tebasan merah melesat (proyektil keluar di frame sr3)
+        MV[M_C] = mk("cb1,sr3,cb0", "6,10,9", "0,0,0", "0,0,0", "0,0,0", -200, -100, 0, 0, 0, 0, 0, Snd.PROJ);
         MV[M_C].projFrame = 1;
-        // D: ultimate, dua pukulan (sk1 lalu ledakan sk3)
-        MV[M_D] = mk("sk0,sk1,sk3,sk4", "14,6,14,16", "0,1,1,0", "0,70,190,0", "0,9,5,0", -300, -20, -14, 12, 30, 24, 10, Snd.ULT);
+        // D: ultimate, tiga pukulan (sr1, sr2, tusukan sr3)
+        MV[M_D] = mk("sr0,sr1,sr2,sr3,cb1", "14,5,5,12,14", "0,1,1,1,0", "0,50,60,150,0", "0,9,9,6,0", -330, -20, -14, 12, 30, 24, 10, Snd.ULT);
         MV[M_D].cost = 100;
         MV[M_D].invTicks = 20;
-        // Serangan udara (hv2)
-        MV[M_AIR] = mk("hv2,hv2", "4,14", "0,1", "0,45", "0,0", -230, 0, -7, 6, 18, 12, 5, Snd.SWING);
+        // Serangan udara (sr5)
+        MV[M_AIR] = mk("sr4,sr5", "3,14", "0,1", "0,45", "0,0", -190, 10, -7, 6, 18, 12, 5, Snd.SWING);
         MV[M_AIR].air = true;
     }
 
-    static final String[] IDLE_SEQ = {"idle0", "idle1", "idle2", "idle3", "idle2", "idle1"};
-    static final String[] RUN = {"run0", "run1", "run2", "run3"};
+    static final String[] IDLE_SEQ = {"cb0", "cb7"};
+    static final String[] RUN = {"r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7"};
 
     final int side;
     Fighter opp;
@@ -99,7 +99,8 @@ final class Fighter {
     float hp = MAXHP, meter;
     int wins;
     boolean backDash, spawned, airUsed, ko, guarding, threat, canProj = true, spawnProj, landed;
-    int in, prev;
+    int in, prev, landT, airT, lastF = -1, actStart = -1;
+    float voy;
     final int[] buf = new int[NB];
     final int[] sfx = new int[6];
     int nsfx;
@@ -139,6 +140,9 @@ final class Fighter {
         nsfx = 0;
         vsx = vsy = 1f;
         vrot = 0f;
+        voy = 0f;
+        landT = airT = 0;
+        lastF = actStart = -1;
         for (int i = 0; i < 8; i++) tAge[i] = 99;
         curFrame = prevFrame = null;
         frameT = 99;
@@ -208,7 +212,7 @@ final class Fighter {
     /** Kotak serang dari frame yang sedang tampil. */
     void hitBox(float[] o) {
         Mv m = MV[mv];
-        float reach = atlas.fwd(m.fr[frameIdx()]) * SW;
+        float reach = atlas.fwd(m.fr[frameIdx()]) * SW * HIT_SCALE;
         float a = x - face * 12f, b = x + face * reach;
         o[0] = Math.min(a, b);
         o[2] = Math.max(a, b);
@@ -219,32 +223,37 @@ final class Fighter {
     String frame() {
         switch (state) {
             case IDLE:
-                return guarding ? "cb4" : IDLE_SEQ[(anim / 10) % IDLE_SEQ.length];
+                if (guarding) return "cb1";
+                if (landT > 0) return "jd7";
+                return IDLE_SEQ[(anim / 28) % IDLE_SEQ.length];
             case WALK: {
                 int dir = ((in & BR) != 0 ? 1 : 0) - ((in & BL) != 0 ? 1 : 0);
-                if (dir == face) return RUN[(anim / 8) % 4];
-                return RUN[3 - (anim / 11) % 4];
+                if (dir == face) return RUN[(anim / 5) % 8];
+                return RUN[7 - (anim / 7) % 8];
             }
             case JUMP:
-                return vy < -6f ? "jd0" : "jd1";
+                if (airT < 3) return "jd0";
+                if (vy < -12f) return "jd1";
+                if (vy < -3f) return "jd2";
+                if (vy < 4f) return "jd3";
+                return "jd4";
             case ATK:
                 return MV[mv].fr[frameIdx()];
             case HIT:
-                return "hv0";
+                return "sr6";
             case BLOCK:
-                return "cb4";
+                return "cb1";
             case LAUNCH:
-                return vy < 0 ? "hv0" : "hv1";
             case DOWN:
             case KO:
-                return "hv1";
+                return "sr6";
             case WIN:
-                return "hv3";
+                return "sr7";
             case DASH:
-                if (backDash) return "jd0";
-                return tick < 5 ? "jd2" : tick < 12 ? "jd3" : "jd2";
+                if (backDash) return "jd2";
+                return tick < 4 ? "jd5" : "jd6";
             default:
-                return "idle0";
+                return "cb0";
         }
     }
 
@@ -261,6 +270,7 @@ final class Fighter {
         hitMask = 0;
         spawned = false;
         stun = 0;
+        lastF = -1;
         if (m.cost > 0) meter = Math.max(0, meter - m.cost);
         if (m.invTicks > 0) inv = m.invTicks;
         if (m.air) airUsed = true;
@@ -304,6 +314,7 @@ final class Fighter {
             vx = dir * 7f;
             vsx = 1.18f;
             vsy = 0.8f;
+            airT = 0;
             airUsed = false;
             snd(Snd.JUMP);
             return true;
@@ -334,7 +345,7 @@ final class Fighter {
     }
 
     private void visual() {
-        float tsx0 = 1f, tsy0 = 1f, tr = 0f;
+        float tsx0 = 1f, tsy0 = 1f, tr = 0f, tvo = 0f;
         boolean pv = false;
         jit = 0f;
         switch (state) {
@@ -377,13 +388,22 @@ final class Fighter {
                 tr = Math.max(-35f, Math.min(35f, vy * 1.8f)) * face;
                 pv = true;
                 break;
+            case DOWN:
+            case KO:
+                pv = true;
+                if (state == KO || tick < 30) {
+                    tr = -82f * face;
+                    tvo = 85f;
+                }
+                break;
             default:
                 break;
         }
+        voy += (tvo - voy) * 0.3f;
         vsx += (tsx0 - vsx) * 0.3f;
         vsy += (tsy0 - vsy) * 0.3f;
         vrot += (tr - vrot) * 0.35f;
-        if (!pv && state != LAUNCH && Math.abs(vrot) < 0.05f) vrot = 0f;
+        if (!pv && Math.abs(vrot) < 0.05f) vrot = 0f;
         String fr = frame();
         if (curFrame == null) curFrame = fr;
         if (!fr.equals(curFrame)) {
@@ -411,6 +431,7 @@ final class Fighter {
 
     private void tick0() {
         anim++;
+        if (landT > 0) landT--;
         if (flash > 0) flash--;
         if (inv > 0) inv--;
         if (dashCool > 0) dashCool--;
@@ -438,8 +459,10 @@ final class Fighter {
                 vy += GRAV;
                 x += vx;
                 y += vy;
+                airT++;
                 if (y >= GROUND && vy > 0) {
                     land();
+                    landT = 5;
                     state = IDLE;
                     vx = 0;
                     break;
@@ -476,10 +499,15 @@ final class Fighter {
                     y += vy;
                     if (y >= GROUND && vy > 0) {
                         land();
+                        landT = 5;
                         state = IDLE;
                         vx = 0;
                         break;
                     }
+                }
+                if (f != lastF) {
+                    lastF = f;
+                    if (m.act[f]) actStart = f;
                 }
                 if (m.projFrame >= 0 && f >= m.projFrame && !spawned) {
                     spawned = true;

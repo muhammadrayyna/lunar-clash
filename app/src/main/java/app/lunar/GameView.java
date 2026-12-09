@@ -496,8 +496,8 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
                 limits();
                 drain();
                 if (pt >= 70) {
-                    if (roundWinner == 0 && (p1.free() || p1.state == Fighter.JUMP && p1.ground())) p1.state = Fighter.WIN;
-                    if (roundWinner == 1 && (p2.free() || p2.state == Fighter.JUMP && p2.ground())) p2.state = Fighter.WIN;
+                    if (roundWinner == 0 && p1.free()) p1.win();
+                    if (roundWinner == 1 && p2.free()) p2.win();
                 }
                 if (pt >= 190) endRound();
                 break;

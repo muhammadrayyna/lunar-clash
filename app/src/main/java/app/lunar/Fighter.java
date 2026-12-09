@@ -99,7 +99,8 @@ final class Fighter {
     float hp = MAXHP, meter;
     int wins;
     boolean backDash, spawned, airUsed, ko, guarding, threat, canProj = true, spawnProj, landed;
-    int in, prev, landT, airT, lastF = -1, actStart = -1;
+    int in, prev, landT, airT, guardT, lastF = -1, actStart = -1;
+    boolean heavyB;
     float voy;
     final int[] buf = new int[NB];
     final int[] sfx = new int[6];
@@ -141,7 +142,8 @@ final class Fighter {
         vsx = vsy = 1f;
         vrot = 0f;
         voy = 0f;
-        landT = airT = 0;
+        landT = airT = guardT = 0;
+        heavyB = false;
         lastF = actStart = -1;
         for (int i = 0; i < 8; i++) tAge[i] = 99;
         curFrame = prevFrame = null;
@@ -223,7 +225,7 @@ final class Fighter {
     String frame() {
         switch (state) {
             case IDLE:
-                if (guarding) return "cb1";
+                if (guarding) return guardT < 5 ? "g0" : (anim / 10) % 2 == 0 ? "g1" : "g2";
                 if (landT > 0) return "jd7";
                 return IDLE_SEQ[(anim / 7) % IDLE_SEQ.length];
             case WALK: {
@@ -240,9 +242,10 @@ final class Fighter {
             case ATK:
                 return MV[mv].fr[frameIdx()];
             case HIT:
-                return "sr6";
+                return tick < 5 ? "h0" : tick < 14 ? "h1" : "h3";
             case BLOCK:
-                return "cb1";
+                if (heavyB) return "g3";
+                return tick < 6 ? "h2" : (anim / 10) % 2 == 0 ? "g1" : "g2";
             case LAUNCH:
                 if (vy < -8f) return "f0";
                 if (vy < -2f) return "f1";
@@ -253,8 +256,11 @@ final class Fighter {
                 return tick < 7 ? "k1" : tick < 28 ? "k3" : "k2";
             case KO:
                 return tick < 8 ? "k1" : "ko";
-            case WIN:
-                return "sr7";
+            case WIN: {
+                int t = tick / 8;
+                if (t < 8) return "v" + t;
+                return "v" + (5 + new int[]{0, 1, 2, 1}[((tick - 64) / 14) % 4]);
+            }
             case DASH:
                 if (backDash) return "jd2";
                 return tick < 4 ? "jd5" : "jd6";
@@ -441,6 +447,7 @@ final class Fighter {
                 boolean back = dir != 0 && dir == -face;
                 if (tryActions(dir)) break;
                 guarding = (in & BGUARD) != 0 || (back && threat);
+                guardT = guarding ? guardT + 1 : 0;
                 if (guarding) {
                     state = IDLE;
                     vx = 0;
@@ -540,6 +547,7 @@ final class Fighter {
             }
             case HIT:
             case BLOCK:
+                tick++;
                 x += vx;
                 vx *= 0.82f;
                 if (--stun <= 0) {
@@ -576,9 +584,18 @@ final class Fighter {
                 vx *= 0.88f;
                 break;
             case WIN:
+                tick++;
+                break;
             default:
                 break;
         }
+    }
+
+    void win() {
+        state = WIN;
+        tick = 0;
+        vx = 0;
+        guarding = false;
     }
 
     boolean canBlock() {
@@ -600,6 +617,7 @@ final class Fighter {
             d *= 0.1f;
             hp = Math.max(1f, hp - d);
             state = BLOCK;
+            heavyB = m.dmg[f] >= 60f;
             stun = m.stunBlock;
             vx = a.face * m.push * 0.9f;
             tick = 0;

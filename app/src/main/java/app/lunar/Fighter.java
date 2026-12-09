@@ -1,14 +1,16 @@
 package app.lunar;
 
 import android.graphics.Canvas;
-import android.graphics.LinearGradient;
+import android.graphics.LightingColorFilter;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Shader;
 
 /** Petarung: logika gerak, serangan, dan gambar tubuh. */
 final class Fighter {
-    static final int IDLE = 0, WALK = 1, JUMP = 2, ATK = 3, HIT = 4, BLOCK = 5, KO = 6, WIN = 7;
+    static final int IDLE = 0, WALK = 1, JUMP = 2, ATK = 3, HIT = 4, BLOCK = 5, KO = 6, WIN = 7, DASH = 8, CROUCH = 9;
     static final float GROUND = 760f;
 
     final int id; // 0 Kaien, 1 Seraphine
@@ -21,7 +23,10 @@ final class Fighter {
     Move mv;
     boolean hitDone, connected;
     int chain, combo, comboTimer;
-    boolean l, r, u;
+    boolean l, r, u, d;
+    int dashDir;
+    boolean blockLow;
+    String set = "la";
     int bufA, bufB, bufC, bufD;
     Fighter opp;
     float time;
@@ -102,7 +107,19 @@ final class Fighter {
     void pressD() { bufD = 9; }
 
     boolean free() {
-        return state == IDLE || state == WALK || state == JUMP;
+        return state == IDLE || state == WALK || state == JUMP || state == CROUCH;
+    }
+
+    float hurtH() {
+        return state == CROUCH || (state == BLOCK && blockLow) ? 100f : 215f;
+    }
+
+    void dash(int sign, GameView g) {
+        if (!(state == IDLE || state == WALK || state == CROUCH) || !grounded()) return;
+        state = DASH;
+        t = 0;
+        dashDir = sign;
+        g.snd.play(Snd.JUMP);
     }
 
     boolean holdingBack(Fighter att) {
@@ -113,6 +130,11 @@ final class Fighter {
         mv = m;
         state = ATK;
         t = 0;
+        if (m == mvs[0]) set = "la";
+        else if (m == mvs[1]) set = "he";
+        else if (m == mvs[2]) set = "sp";
+        else if (m == mvs[3]) set = "ul";
+        else set = "me";
         hitDone = false;
         connected = false;
         if (m.cost > 0) {
@@ -151,6 +173,7 @@ final class Fighter {
             bufA = 0;
             start(ground ? mvs[0] : mvs[4], g);
             chain = cancel ? chain + 1 : 0;
+            if (ground && cancel) set = "me";
             return true;
         }
         return false;
@@ -216,6 +239,16 @@ final class Fighter {
             }
             return;
         }
+        if (state == DASH) {
+            if (t < 12) vx = dashDir * 15f;
+            else vx *= 0.7f;
+            if (t >= 15) {
+                state = IDLE;
+                t = 0;
+            }
+            if (t > 6 && tryAttack(g, false)) return;
+            return;
+        }
         if (state == ATK) {
             updateAttack(g);
             return;
@@ -231,6 +264,12 @@ final class Fighter {
                 state = JUMP;
                 t = 0;
                 g.snd.play(Snd.JUMP);
+                return;
+            }
+            if (d && !(l != r && false)) {
+                vx *= 0.5f;
+                if (state != CROUCH) t = 0;
+                state = CROUCH;
                 return;
             }
             if (l != r) {
@@ -292,7 +331,7 @@ final class Fighter {
     int aiT, aiMode;
 
     void ai(GameView g, int diff) {
-        l = r = u = false;
+        l = r = u = d = false;
         float dx = opp.x - x;
         float d = Math.abs(dx);
         int toward = dx > 0 ? 1 : -1;
@@ -311,6 +350,7 @@ final class Fighter {
             case 1:
                 if (toward > 0) r = true;
                 else l = true;
+                if (d > 420 && grounded() && g.rnd.nextFloat() < 0.012f) dash(toward, g);
                 break;
             case 3:
                 if (grounded() && g.rnd.nextFloat() < 0.5f) pressC();
@@ -383,6 +423,10 @@ final class Fighter {
     }
 
     void draw(Canvas c, GameView g) {
+        if (id == 0 && g.atlas.ok) {
+            drawSprite(c, g);
+            return;
+        }
         float bob = state == IDLE ? (float) Math.sin(time * 0.09f) * 4f : 0f;
         float lean = 0f, legSp = 22f, lift = 0f, base = -55f;
         if (state == WALK) {
@@ -390,6 +434,10 @@ final class Fighter {
             base = -45f;
             lean = 6f * face * (vx * face > 0 ? 1 : -1) * face;
             lean = 5f;
+        } else if (state == DASH) {
+            legSp = 30f;
+            base = -30f;
+            lean = 22f;
         } else if (state == JUMP) {
             legSp = 16f;
             lift = 34f;
@@ -420,7 +468,7 @@ final class Fighter {
             c.rotate(-rot * face, 0, 0);
             if (!grounded()) c.translate(0, 0);
         }
-        c.scale(face, 1f);
+        c.scale(face, state == CROUCH ? 0.76f : 1f);
         // bayangan
         c.save();
         p.setStyle(Paint.Style.FILL);
@@ -649,6 +697,82 @@ final class Fighter {
                 c.drawPath(path, p);
             }
         }
+    }
+
+    private Paint spP, addP, flashP;
+    private static final String[] LA = {"la0", "la1", "la2", "la3", "la4"};
+    private static final String[] ME = {"me0", "me1", "me2", "me3", "me4"};
+    private static final String[] HE = {"he0", "he1", "he2", "he3"};
+    private static final String[] SP = {"sp0", "sp1", "sp2", "sp3"};
+    private static final String[] UL = {"ul0", "ul1", "ul1", "ul3"};
+
+    private String frameName() {
+        switch (state) {
+            case IDLE:
+                return "idle" + ((int) (time / 7f) % 6);
+            case WALK:
+                return "walk" + ((int) (time / 5f) % 6);
+            case CROUCH:
+                return "crouch" + Math.min(2, t / 3);
+            case JUMP:
+                if (vy < -13f) return "jump0";
+                if (vy < -4f) return "jump1";
+                if (vy < 4f) return "jump2";
+                if (vy < 12f) return "jump3";
+                return "jump4";
+            case DASH:
+                return dashDir == face ? "dash" + Math.min(3, t / 3) : "block1";
+            case BLOCK:
+                return blockLow ? "crouch" + (2 + Math.min(2, t / 4)) : "block" + Math.min(2, t / 3);
+            case HIT:
+                if (!grounded()) return "ht3";
+                if (t < 4) return "ht0";
+                if (t < 9) return "ht1";
+                if (t < 16) return "ht2";
+                return "ht4";
+            case KO:
+                if (!grounded()) return "ht3";
+                return "kd0";
+            case WIN:
+                return t < 24 ? "vi0" : (t < 48 ? "vi1" : "vi2");
+            case ATK: {
+                String[] seq = "me".equals(set) ? ME : "he".equals(set) ? HE : "sp".equals(set) ? SP : "ul".equals(set) ? UL : LA;
+                if (mv != null && mv.air) {
+                    return t < mv.startup ? "me1" : "me3";
+                }
+                int total = mv.startup + mv.active + mv.recovery;
+                int idx = Math.min(seq.length - 1, (int) (t / (float) total * seq.length));
+                return seq[idx];
+            }
+            default:
+                return "idle0";
+        }
+    }
+
+    private void drawSprite(Canvas c, GameView g) {
+        Atlas a = g.atlas;
+        if (spP == null) {
+            spP = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+            addP = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+            addP.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.ADD));
+            flashP = new Paint(spP);
+            flashP.setColorFilter(new LightingColorFilter(0xFFFFFF, 0x707070));
+        }
+        boolean flip = face < 0;
+        float S = 1.2f;
+        if (meter >= 100f && (state == IDLE || state == WALK || state == CROUCH || state == BLOCK)) {
+            float k = 0.9f + 0.1f * (float) Math.sin(time * 0.2f);
+            addP.setAlpha(150);
+            a.draw(c, "fxAura1", x, y + 14f, 0.62f * k, 0.62f * k, flip, addP);
+        }
+        if (state == ATK && mv != null && mv.cost > 0 && t < mv.startup + 6) {
+            float k = Math.min(1f, t / 10f);
+            addP.setAlpha(210);
+            a.drawCenter(c, "fxCircle", x, y - 4f, 0.9f * k, 0.26f * k, false, addP);
+            a.draw(c, "fxAura2", x, y + 10f, 0.7f * k, 0.7f * k, flip, addP);
+        }
+        Paint pp = (flashT > 0 && ((int) flashT & 2) == 0) ? flashP : spP;
+        a.draw(c, frameName(), x, y, S, S, flip, pp);
     }
 
     void shadow(Canvas c) {

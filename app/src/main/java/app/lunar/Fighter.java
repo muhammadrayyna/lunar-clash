@@ -89,7 +89,7 @@ final class Fighter {
         MV[M_AIR].air = true;
     }
 
-    static final String[] IDLE_SEQ = {"cb0", "cb7"};
+    static final String[] IDLE_SEQ = {"i0", "i1", "i2", "i3", "i4", "i5", "i6", "i7"};
     static final String[] RUN = {"r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7"};
 
     final int side;
@@ -225,7 +225,7 @@ final class Fighter {
             case IDLE:
                 if (guarding) return "cb1";
                 if (landT > 0) return "jd7";
-                return IDLE_SEQ[(anim / 28) % IDLE_SEQ.length];
+                return IDLE_SEQ[(anim / 7) % IDLE_SEQ.length];
             case WALK: {
                 int dir = ((in & BR) != 0 ? 1 : 0) - ((in & BL) != 0 ? 1 : 0);
                 if (dir == face) return RUN[(anim / 5) % 8];
@@ -244,9 +244,15 @@ final class Fighter {
             case BLOCK:
                 return "cb1";
             case LAUNCH:
+                if (vy < -8f) return "f0";
+                if (vy < -2f) return "f1";
+                if (vy < 3f) return "f2";
+                if (vy < 9f) return "f3";
+                return "k0";
             case DOWN:
+                return tick < 7 ? "k1" : tick < 28 ? "k3" : "k2";
             case KO:
-                return "sr6";
+                return tick < 8 ? "k1" : "ko";
             case WIN:
                 return "sr7";
             case DASH:
@@ -385,21 +391,12 @@ final class Fighter {
                 tr = -5f * face;
                 break;
             case LAUNCH:
-                tr = Math.max(-35f, Math.min(35f, vy * 1.8f)) * face;
-                pv = true;
-                break;
-            case DOWN:
-            case KO:
-                pv = true;
-                if (state == KO || tick < 30) {
-                    tr = -82f * face;
-                    tvo = 85f;
-                }
+                tvo = -105f;
                 break;
             default:
                 break;
         }
-        voy += (tvo - voy) * 0.3f;
+        voy = tvo;
         vsx += (tsx0 - vsx) * 0.3f;
         vsy += (tsy0 - vsy) * 0.3f;
         vrot += (tr - vrot) * 0.35f;
@@ -574,6 +571,7 @@ final class Fighter {
                 }
                 break;
             case KO:
+                tick++;
                 x += vx;
                 vx *= 0.88f;
                 break;

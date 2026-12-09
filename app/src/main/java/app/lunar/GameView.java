@@ -1033,7 +1033,7 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         }
         boolean blink = f.inv > 0 && f.state != Fighter.ATK && (f.anim & 2) == 0 && f.state != Fighter.DASH && f.state != Fighter.KO;
         if (!blink) {
-            boolean pv = f.state == Fighter.LAUNCH || f.state == Fighter.DOWN || f.state == Fighter.KO;
+            boolean pv = false;
             if (f.prevFrame != null && f.frameT < 4 && f.state != Fighter.KO) {
                 prevP[idx].setAlpha((int) ((1f - f.frameT / 4f) * 170f));
                 spriteAt(c, f.prevFrame, f.x + f.jit, f.y + f.voy, f.vsx, f.vsy, f.vrot, pv, f.face < 0, prevP[idx]);

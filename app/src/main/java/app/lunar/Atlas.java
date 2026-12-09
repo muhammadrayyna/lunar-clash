@@ -17,6 +17,7 @@ import java.util.HashMap;
 final class Atlas {
     private Bitmap bm;
     private final HashMap<String, int[]> map = new HashMap<>();
+    private final HashMap<String, Float> mul = new HashMap<>();
     private final Rect src = new Rect();
     private final RectF dst = new RectF();
     boolean ok;
@@ -32,7 +33,8 @@ final class Atlas {
             String ln;
             while ((ln = r.readLine()) != null) {
                 String[] p = ln.trim().split(" ");
-                if (p.length == 7) {
+                if (p.length == 7 || p.length == 8) {
+                    if (p.length == 8) mul.put(p[0], Float.parseFloat(p[7]));
                     int[] a = new int[6];
                     for (int i = 0; i < 6; i++) a[i] = Integer.parseInt(p[i + 1]);
                     map.put(p[0], a);
@@ -61,6 +63,8 @@ final class Atlas {
         int[] a = map.get(n);
         if (a == null) return;
         src.set(a[0], a[1], a[0] + a[2], a[1] + a[3]);
+        Float mm = mul.get(n);
+        if (mm != null) s *= mm;
         dst.set(fx - a[4] * s, fy - a[5] * s, fx - a[4] * s + a[2] * s, fy - a[5] * s + a[3] * s);
         if (flip) {
             c.save();

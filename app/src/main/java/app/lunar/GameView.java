@@ -3,17 +3,17 @@ package app.lunar;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Canvas;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
-import android.graphics.Path;
 import android.graphics.RadialGradient;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.os.Build;
-import android.os.VibrationEffect;
-import android.os.Vibrator;
 import android.view.MotionEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -23,95 +23,77 @@ import java.util.List;
 import java.util.Random;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
-/** Papan permainan: loop, input sentuh, arena, HUD, dan menu. */
-final class GameView extends SurfaceView implements SurfaceHolder.Callback, Runnable {
-    static final int TITLE = 0, SELECT = 1, PLAY = 2;
-    static final int INTRO = 0, FIGHT = 1, KOWAIT = 2, MATCHEND = 3;
+/** Layar game: judul, pertarungan, HUD, kontrol sentuh 9 tombol. */
+public class GameView extends SurfaceView implements SurfaceHolder.Callback, Runnable {
     static final float VH = 900f;
+    static final int TITLE = 0, PLAY = 1;
+    static final int INTRO = 0, FIGHT = 1, KOWAIT = 2, MATCHEND = 3;
+    static final float HUE = 190f;
 
-    final Snd snd = new Snd();
-    final Atlas atlas = new Atlas();
-    private Paint addP, spP;
-    final Random rnd = new Random();
-    int hitstop;
-    float stageL, stageR, viewW = 1600f;
-
+    private final Atlas atlas = new Atlas();
+    private final Snd snd = new Snd();
     private final SharedPreferences prefs;
+    private final Random rnd = new Random();
     private Thread thread;
     private volatile boolean running, surfaceOk;
-    private int sw = 1280, sh = 720;
-    private float sc = 0.8f;
+    private int sw = 1, sh = 1;
+    private float sc = 1f, viewW = 1600f, stageL, stageR;
+    private int diff;
+    private boolean soundOn;
 
-    private int screen = TITLE, phase = INTRO, phaseT;
+    private int screen = TITLE, phase = INTRO, pt, round = 1, timer, hitstop, resultKind;
     private boolean paused;
-    private int diff = 1;
-    private boolean soundOn = true;
-    private int myChar = 0;
-    private Fighter p1, p2, tA, tB;
-    private final int[] wins = new int[2];
-    private int round = 1, timer, frame, koT, winner = -1;
-    private float shake, flashA;
-    private int flashCol = 0xFFFFFFFF;
-    private float disp1 = 1000f, disp2 = 1000f;
-    private int comboN, comboT, comboSide;
-    private float comboDmg;
-
-    private volatile int held, prevHeld;
+    private float shake, flashScr, ultBanner;
+    private int roundWinner = -1; // 0 p1, 1 p2, 2 seri
+    private float lag1 = Fighter.MAXHP, lag2 = Fighter.MAXHP;
+    private volatile int held;
     private final ConcurrentLinkedQueue<float[]> taps = new ConcurrentLinkedQueue<>();
 
-    private static final class Proj {
-        float x, y, vx;
-        Fighter owner;
-        Move m;
-        int life;
-    }
+    private final Fighter p1 = new Fighter(0), p2 = new Fighter(1);
+    private final float[] hb = new float[4], hu = new float[4];
 
-    private static final class Part {
-        float x, y, vx, vy, life, max, size;
-        int color;
-        boolean glow;
-    }
-
-    private static final class Fx {
-        String name;
-        float x, y, s, life, max;
-        boolean add, flip;
-    }
-
-    private final List<Fx> fxs = new ArrayList<>();
-    private int burst0, burst1, lastDirL = -99, lastDirR = -99;
-    private boolean full0, full1;
-
-    void spawnFx(String name, float x, float y, float s, int life, boolean add) {
-        if (!atlas.has(name) || fxs.size() > 30) return;
-        Fx f = new Fx();
-        f.name = name;
-        f.x = x;
-        f.y = y;
-        f.s = s;
-        f.life = life;
-        f.max = life;
-        f.add = add;
-        f.flip = rnd.nextBoolean();
-        fxs.add(f);
-    }
-
-    private static final class Btn {
+    static final class Btn {
         float x, y, w, h;
         int id;
+    }
+
+    static final class Proj {
+        float x, y, vx;
+        int owner, life;
+    }
+
+    static final class Part {
+        float x, y, vx, vy, size;
+        int life, max, color, type;
     }
 
     private final List<Proj> projs = new ArrayList<>();
     private final List<Part> parts = new ArrayList<>();
     private List<Btn> btns = new ArrayList<>();
     private final List<Btn> nextBtns = new ArrayList<>();
+    private static final Fighter.Mv PROJ_MV = new Fighter.Mv();
+
+    static {
+        PROJ_MV.fr = new String[]{"cb1"};
+        PROJ_MV.du = new int[]{1};
+        PROJ_MV.act = new boolean[]{true};
+        PROJ_MV.dmg = new float[]{70f};
+        PROJ_MV.lunge = new float[]{0f};
+        PROJ_MV.push = 8f;
+        PROJ_MV.stunHit = 24;
+        PROJ_MV.stunBlock = 14;
+        PROJ_MV.hitstop = 6;
+    }
 
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint addP = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
+    private final Paint[] spr = new Paint[4]; // p1, p1 kilat, p2, p2 kilat
     private Shader skyShader, moonShader, groundShader;
     private float[][] bld;
     private float[] stars;
+    private final float[] ctlBuf = new float[27];
 
     GameView(Context c) {
         super(c);
@@ -120,22 +102,56 @@ final class GameView extends SurfaceView implements SurfaceHolder.Callback, Runn
         diff = prefs.getInt("diff", 1);
         soundOn = prefs.getBoolean("sound", true);
         tp.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD_ITALIC));
-        p1 = new Fighter(0);
-        p2 = new Fighter(1);
+        addP.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.ADD));
         p1.opp = p2;
         p2.opp = p1;
         atlas.load(c);
-        addP = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-        addP.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.ADD));
-        spP = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        Fighter.atlas = atlas;
+        for (int i = 0; i < 4; i++) spr[i] = mkSprPaint(i >= 2, (i & 1) == 1);
         snd.init();
         applySound();
-        tA = new Fighter(0);
-        tB = new Fighter(1);
-        tA.opp = tB;
-        tB.opp = tA;
         initScenery();
-        setupTitleFighters();
+        toTitle();
+    }
+
+    private Paint mkSprPaint(boolean hue, boolean flash) {
+        Paint q = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        ColorMatrix cm = new ColorMatrix();
+        if (hue) {
+            double a = Math.toRadians(HUE);
+            float cs = (float) Math.cos(a), sn = (float) Math.sin(a);
+            cm.set(new float[]{
+                    0.213f + cs * 0.787f - sn * 0.213f, 0.715f - cs * 0.715f - sn * 0.715f, 0.072f - cs * 0.072f + sn * 0.928f, 0, 0,
+                    0.213f - cs * 0.213f + sn * 0.143f, 0.715f + cs * 0.285f + sn * 0.140f, 0.072f - cs * 0.072f - sn * 0.283f, 0, 0,
+                    0.213f - cs * 0.213f - sn * 0.787f, 0.715f - cs * 0.715f + sn * 0.715f, 0.072f + cs * 0.928f + sn * 0.072f, 0, 0,
+                    0, 0, 0, 1, 0});
+        }
+        if (flash) {
+            cm.postConcat(new ColorMatrix(new float[]{1, 0, 0, 0, 110, 0, 1, 0, 0, 110, 0, 0, 1, 0, 110, 0, 0, 0, 1, 0}));
+        }
+        q.setColorFilter(new ColorMatrixColorFilter(cm));
+        return q;
+    }
+
+    private void initScenery() {
+        Random r = new Random(7);
+        bld = new float[60][];
+        float x = -50f;
+        int n = 0;
+        for (int layer = 0; layer < 2; layer++) {
+            x = -50f;
+            while (x < 2700f && n < 60) {
+                float w = 90f + r.nextInt(130), h = (layer == 0 ? 220f : 140f) + r.nextInt(200);
+                bld[n++] = new float[]{x, w, h, layer};
+                x += w + (layer == 0 ? 10f : 20f);
+            }
+        }
+        stars = new float[240];
+        for (int i = 0; i < 80; i++) {
+            stars[i * 3] = r.nextInt(2600);
+            stars[i * 3 + 1] = r.nextInt(420);
+            stars[i * 3 + 2] = 1f + r.nextFloat() * 2f;
+        }
     }
 
     private void applySound() {
@@ -149,6 +165,7 @@ final class GameView extends SurfaceView implements SurfaceHolder.Callback, Runn
 
     void onHostPause() {
         snd.pauseMusic(true);
+        held = 0;
         if (screen == PLAY && phase != MATCHEND) paused = true;
     }
 
@@ -158,17 +175,8 @@ final class GameView extends SurfaceView implements SurfaceHolder.Callback, Runn
 
     boolean onBack() {
         if (screen == PLAY) {
-            if (paused) {
-                screen = TITLE;
-                paused = false;
-                setupTitleFighters();
-            } else {
-                paused = true;
-            }
-            return true;
-        }
-        if (screen == SELECT) {
-            screen = TITLE;
+            if (phase != MATCHEND) paused = !paused;
+            else toTitle();
             return true;
         }
         return false;
@@ -188,9 +196,11 @@ final class GameView extends SurfaceView implements SurfaceHolder.Callback, Runn
         sh = hh;
         sc = hh / VH;
         viewW = w / sc;
-        stageL = viewW / 2f - 700f;
-        stageR = viewW / 2f + 700f;
+        float half = Math.min(700f, viewW / 2f - 40f);
+        stageL = viewW / 2f - half;
+        stageR = viewW / 2f + half;
         makeShaders();
+        if (screen == TITLE) toTitle();
     }
 
     @Override
@@ -202,6 +212,13 @@ final class GameView extends SurfaceView implements SurfaceHolder.Callback, Runn
         } catch (InterruptedException e) {
             // abaikan
         }
+    }
+
+    private void makeShaders() {
+        skyShader = new LinearGradient(0, 0, 0, Fighter.GROUND, new int[]{0xFF0A0620, 0xFF2A1250, 0xFF6A2260}, null, Shader.TileMode.CLAMP);
+        moonShader = new RadialGradient(viewW * 0.72f, 190f, 200f, new int[]{0xFFFFF4D6, 0x88FFB6A0, 0x00FFB6A0},
+                new float[]{0.3f, 0.45f, 1f}, Shader.TileMode.CLAMP);
+        groundShader = new LinearGradient(0, Fighter.GROUND, 0, VH, 0xFF3A1238, 0xFF0A0414, Shader.TileMode.CLAMP);
     }
 
     @Override
@@ -245,17 +262,26 @@ final class GameView extends SurfaceView implements SurfaceHolder.Callback, Runn
     }
 
     // ===== input =====
+    /** Posisi tombol: [x, y, radius] x 9, urutan sama dengan bit: kiri kanan lompat A B C D dash guard. */
     private float[] ctl() {
         float u = sh * 0.15f;
-        return new float[]{
-                0.95f * u, sh - 1.0f * u, 0.6f * u,         // kiri
-                3.55f * u, sh - 1.0f * u, 0.6f * u,         // kanan
-                2.25f * u, sh - 2.4f * u, 0.6f * u,         // lompat
-                sw - 2.9f * u, sh - 1.0f * u, 0.62f * u,    // A
-                sw - 1.4f * u, sh - 1.0f * u, 0.62f * u,    // B
-                sw - 2.9f * u, sh - 2.45f * u, 0.62f * u,   // C
-                sw - 1.4f * u, sh - 2.45f * u, 0.62f * u,   // D
-                2.25f * u, sh - 1.0f * u, 0.6f * u};        // jongkok
+        float[] c = ctlBuf;
+        set(c, 0, 1.0f * u, sh - 0.95f * u, 0.6f * u);       // kiri
+        set(c, 1, 2.75f * u, sh - 0.95f * u, 0.6f * u);      // kanan
+        set(c, 2, 1.875f * u, sh - 2.5f * u, 0.6f * u);     // lompat
+        set(c, 3, sw - 1.3f * u, sh - 0.95f * u, 0.62f * u); // A
+        set(c, 4, sw - 3.0f * u, sh - 1.0f * u, 0.62f * u);  // B
+        set(c, 5, sw - 1.3f * u, sh - 2.65f * u, 0.62f * u); // C
+        set(c, 6, sw - 3.0f * u, sh - 2.75f * u, 0.62f * u); // D
+        set(c, 7, sw - 4.75f * u, sh - 0.9f * u, 0.55f * u); // dash
+        set(c, 8, sw - 4.75f * u, sh - 2.5f * u, 0.55f * u); // guard
+        return c;
+    }
+
+    private static void set(float[] c, int k, float x, float y, float r) {
+        c[k * 3] = x;
+        c[k * 3 + 1] = y;
+        c[k * 3 + 2] = r;
     }
 
     @Override
@@ -273,7 +299,7 @@ final class GameView extends SurfaceView implements SurfaceHolder.Callback, Runn
                 float x = e.getX(i), y = e.getY(i);
                 int best = -1;
                 float bd = 1e9f;
-                for (int k = 0; k < 8; k++) {
+                for (int k = 0; k < Fighter.NB; k++) {
                     float dx = x - c[k * 3], dy = y - c[k * 3 + 1];
                     float d = (float) Math.sqrt(dx * dx + dy * dy);
                     if (d < c[k * 3 + 2] * 1.35f && d < bd) {
@@ -304,7 +330,7 @@ final class GameView extends SurfaceView implements SurfaceHolder.Callback, Runn
         snd.play(Snd.CLICK);
         switch (id) {
             case 1:
-                screen = SELECT;
+                startMatch();
                 break;
             case 2:
                 diff = (diff + 1) % 3;
@@ -315,31 +341,18 @@ final class GameView extends SurfaceView implements SurfaceHolder.Callback, Runn
                 prefs.edit().putBoolean("sound", soundOn).apply();
                 applySound();
                 break;
-            case 10:
-            case 11:
-                myChar = id - 10;
-                startMatch();
-                break;
             case 20:
-                paused = !paused;
+                paused = true;
+                held = 0;
                 break;
             case 21:
                 paused = false;
                 break;
             case 22:
-                paused = false;
-                screen = TITLE;
-                setupTitleFighters();
-                break;
-            case 23:
                 startMatch();
                 break;
-            case 24:
-                screen = SELECT;
-                break;
-            case 25:
-                screen = TITLE;
-                setupTitleFighters();
+            case 23:
+                toTitle();
                 break;
             default:
                 break;
@@ -347,497 +360,385 @@ final class GameView extends SurfaceView implements SurfaceHolder.Callback, Runn
     }
 
     // ===== alur pertandingan =====
-    private void setupTitleFighters() {
-        tA.reset(viewW / 2f - 700f, 1);
-        tB.reset(viewW / 2f + 700f, -1);
+    private float cx() {
+        return viewW / 2f;
+    }
+
+    private void toTitle() {
+        screen = TITLE;
+        paused = false;
+        projs.clear();
+        parts.clear();
+        p1.reset(cx() - 330f, 1);
+        p2.reset(cx() + 330f, -1);
+        p1.wins = p2.wins = 0;
+        held = 0;
     }
 
     private void startMatch() {
         screen = PLAY;
         paused = false;
-        wins[0] = wins[1] = 0;
         round = 1;
-        // pemain selalu p1; lawan adalah karakter lain
-        p1 = new Fighter(myChar);
-        p2 = new Fighter(1 - myChar);
-        p1.opp = p2;
-        p2.opp = p1;
+        p1.wins = 0;
+        p2.wins = 0;
+        p1.meter = p2.meter = 0;
         startRound();
     }
 
     private void startRound() {
-        float cx = viewW / 2f;
-        p1.reset(cx - 320f, 1);
-        p2.reset(cx + 320f, -1);
+        float m1 = p1.meter, m2 = p2.meter;
+        p1.reset(cx() - 260f, 1);
+        p2.reset(cx() + 260f, -1);
+        p1.meter = m1 * 0.5f;
+        p2.meter = m2 * 0.5f;
         projs.clear();
         parts.clear();
-        fxs.clear();
-        burst0 = burst1 = 0;
-        full0 = full1 = false;
         timer = 99 * 60;
         phase = INTRO;
-        phaseT = 0;
-        winner = -1;
-        disp1 = disp2 = 1000f;
-        comboN = 0;
-        comboT = 0;
-        snd.play(Snd.BELL);
+        pt = 0;
+        hitstop = 0;
+        shake = 0;
+        lag1 = lag2 = Fighter.MAXHP;
+        roundWinner = -1;
+        ultBanner = 0;
+        held = 0;
     }
 
-    private void endRound(int w) {
-        winner = w;
-        phase = KOWAIT;
-        koT = 0;
-        if (w >= 0) {
-            snd.play(Snd.KO);
-            hitstop = 24;
-            flash(0.9f, 0xFFFFFFFF);
-            shake = 22f;
-        }
-    }
-
-    // ===== dipanggil oleh Fighter =====
-    void flash(float a, int col) {
-        flashA = a;
-        flashCol = col;
-    }
-
-    void landed(Fighter f) {
-        snd.play(Snd.LAND);
-        for (int i = 0; i < 5; i++) addPart(f.x + (rnd.nextFloat() - 0.5f) * 60, Fighter.GROUND - 4, (rnd.nextFloat() - 0.5f) * 6, -rnd.nextFloat() * 2, 18, 8, 0xFFB8A0C8, false);
-    }
-
-    void addPart(float x, float y, float vx, float vy, float life, float size, int col, boolean glow) {
-        if (parts.size() > 400) return;
-        Part q = new Part();
-        q.x = x;
-        q.y = y;
-        q.vx = vx;
-        q.vy = vy;
-        q.life = life;
-        q.max = life;
-        q.size = size;
-        q.color = col;
-        q.glow = glow;
-        parts.add(q);
-    }
-
-    void spark(float x, float y, int n, int col, float speed) {
-        for (int i = 0; i < n; i++) {
-            double a = rnd.nextDouble() * Math.PI * 2;
-            float s = speed * (0.4f + rnd.nextFloat());
-            addPart(x, y, (float) Math.cos(a) * s, (float) Math.sin(a) * s, 14 + rnd.nextInt(14), 5 + rnd.nextFloat() * 6, col, true);
-        }
-    }
-
-    void spawnProj(Fighter f, Move m) {
-        Proj q = new Proj();
-        q.owner = f;
-        q.m = m;
-        q.x = f.x + f.face * 80f;
-        q.y = f.y - 118f;
-        q.vx = f.face * m.speed;
-        q.life = m.life;
-        projs.add(q);
-        snd.play(Snd.PROJ);
-    }
-
-    void beamFx(Fighter f, Move m) {
-        snd.play(Snd.BEAM);
-        shake = Math.max(shake, 6f);
-        for (int i = 0; i < 6; i++) {
-            addPart(f.x + f.face * (100 + rnd.nextFloat() * 1100), f.y - 70 - rnd.nextFloat() * 110, (rnd.nextFloat() - 0.5f) * 3, -2 - rnd.nextFloat() * 3, 24, 7, 0xFFFFA0F0, true);
-        }
-    }
-
-    boolean checkMeleeHit(Fighter att, Fighter def, Move m) {
-        if (def.state == Fighter.KO) return false;
-        float x1 = att.x + att.face * 20f, x2 = att.x + att.face * (20f + m.reach);
-        float lo = Math.min(x1, x2), hi = Math.max(x1, x2);
-        float top = att.y + m.hy0, bot = att.y + m.hy1;
-        if (hi < def.x - 42f || lo > def.x + 42f) return false;
-        if (bot < def.y - def.hurtH() || top > def.y) return false;
-        float hx = Math.max(lo, Math.min(hi, def.x)) ;
-        hit(att, def, m, hx, def.y - 110f);
-        return true;
-    }
-
-    private void hit(Fighter att, Fighter def, Move m, float hx, float hy) {
-        boolean block = def.grounded() && (def.state == Fighter.IDLE || def.state == Fighter.WALK || def.state == Fighter.BLOCK
-                || def.state == Fighter.CROUCH) && def.holdingBack(att);
-        int dir = def.x >= att.x ? 1 : -1;
-        if (block) {
-            def.blockLow = def.state == Fighter.CROUCH || (def.state == Fighter.BLOCK && def.blockLow && def.d);
-            spawnFx("fxElec", hx, hy, 0.4f, 10, true);
-            def.state = Fighter.BLOCK;
-            def.t = 0;
-            def.stun = m.stunBlock;
-            def.vx = dir * m.push * 0.9f;
-            float chip = Math.max(1f, m.dmg * 0.08f);
-            def.hp = Math.max(1f, def.hp - chip);
-            att.meter = Math.min(100f, att.meter + 2f);
-            def.meter = Math.min(100f, def.meter + 3f);
-            spark(hx, hy, 8, 0xFF9AD8FF, 7f);
-            snd.play(Snd.BLOCK);
-            hitstop = Math.max(hitstop, 4);
-            if (!m.proj) att.vx = -dir * 4f;
-            shake = Math.max(shake, 3f);
-            return;
-        }
-        float scale = Math.max(0.3f, 1f - 0.13f * def.combo);
-        float dmg = m.dmg * scale;
-        def.hp -= dmg;
-        def.combo++;
-        def.comboTimer = 9999;
-        def.state = Fighter.HIT;
-        def.t = 0;
-        def.stun = m.stunHit;
-        def.mv = null;
-        def.vx = dir * m.push;
-        if (m.launch != 0f || !def.grounded()) {
-            def.vy = m.launch != 0f ? m.launch : -6f;
-            def.y -= 1f;
-        }
-        def.flashT = 12;
-        att.meter = Math.min(100f, att.meter + 6f + m.rank * 3f);
-        def.meter = Math.min(100f, def.meter + 3f);
-        hitstop = Math.max(hitstop, m.hitstop);
-        shake = Math.max(shake, 4f + m.hitstop * 0.7f);
-        snd.play(m.rank >= 1 ? Snd.HIT2 : Snd.HIT);
-        spark(hx, hy, 12 + m.rank * 6, m.rank >= 2 ? 0xFFFFE070 : 0xFFFF5060, 9f + m.rank * 2);
-        spark(hx, hy, 6, 0xFFFFFFFF, 6f);
-        if (m.cost > 0f) {
-            spawnFx("ul2", hx, hy + 60f, 1.1f, 26, true);
-            spawnFx("fxBurst", hx, hy, 1.1f, 22, true);
-        } else if (m.rank >= 1) {
-            spawnFx("fxBurst", hx, hy, 0.5f + 0.1f * m.rank, 16, true);
-            if (m.proj) {
-                spawnFx("fxSpike", def.x, Fighter.GROUND + 8f, 0.7f, 26, true);
-                spawnFx("sp4", def.x, Fighter.GROUND + 8f, 0.55f, 24, true);
-            }
-        } else {
-            spawnFx(rnd.nextBoolean() ? "fxScr1" : "fxScr2", hx, hy, 0.55f, 12, true);
-        }
-        comboN = def.combo;
-        comboT = 100;
-        comboSide = att == p1 ? 0 : 1;
-        comboDmg = comboN == 1 ? dmg : comboDmg + dmg;
-        vibrate(m.rank >= 2 ? 40 : 15, def == p1);
-        if (def.hp <= 0f) {
-            def.hp = 0f;
-            def.state = Fighter.KO;
-            def.t = 0;
-            def.vy = -15f;
-            def.y -= 1f;
-            def.vx = dir * (m.push + 6f);
-            spawnFx("fxBurst", def.x, def.y - 110f, 1.6f, 30, true);
-            if (phase == FIGHT) endRound(att == p1 ? 0 : 1);
-        }
-    }
-
-    private void vibrate(int ms, boolean mine) {
-        if (!mine) return;
-        try {
-            Vibrator v = (Vibrator) getContext().getSystemService(Context.VIBRATOR_SERVICE);
-            if (v != null && v.hasVibrator()) {
-                if (Build.VERSION.SDK_INT >= 26) v.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE));
-                else v.vibrate(ms);
-            }
-        } catch (Throwable e) {
-            // abaikan
-        }
-    }
-
-    // ===== logika per frame =====
     private void step() {
         processTaps();
-        frame++;
-        updateAmbient();
-        if (screen != PLAY) {
-            tA.time++;
-            tB.time++;
+        if (shake > 0) shake = Math.max(0, shake - 0.8f);
+        if (flashScr > 0) flashScr = Math.max(0, flashScr - 0.06f);
+        if (ultBanner > 0) ultBanner--;
+        if (screen == TITLE) {
+            p1.input(0);
+            p2.input(0);
+            p1.tick();
+            p2.tick();
             return;
         }
         if (paused) return;
-        if (flashA > 0) flashA = Math.max(0f, flashA - 0.05f);
-        if (shake > 0) shake = Math.max(0f, shake - 1.2f);
-        if (comboT > 0) comboT--;
-        // partikel
-        for (int i = parts.size() - 1; i >= 0; i--) {
-            Part q = parts.get(i);
-            q.x += q.vx;
-            q.y += q.vy;
-            q.vy += q.glow ? 0.25f : 0.1f;
-            q.vx *= 0.97f;
-            if (--q.life <= 0) parts.remove(i);
+        pt++;
+        stepParts();
+        switch (phase) {
+            case INTRO:
+                p1.input(0);
+                p2.input(0);
+                p1.tick();
+                p2.tick();
+                if (pt >= 110) {
+                    phase = FIGHT;
+                    pt = 0;
+                }
+                break;
+            case FIGHT:
+                fightStep(held, p2.ai(diff));
+                break;
+            case KOWAIT:
+                if (pt < 80 && (pt & 1) == 1) break; // gerak lambat
+                p1.input(0);
+                p2.input(0);
+                p1.threat = p2.threat = false;
+                p1.tick();
+                p2.tick();
+                stepProjs(false);
+                limits();
+                drain();
+                if (pt >= 70) {
+                    if (roundWinner == 0 && (p1.free() || p1.state == Fighter.JUMP && p1.ground())) p1.state = Fighter.WIN;
+                    if (roundWinner == 1 && (p2.free() || p2.state == Fighter.JUMP && p2.ground())) p2.state = Fighter.WIN;
+                }
+                if (pt >= 190) endRound();
+                break;
+            default:
+                p1.input(0);
+                p2.input(0);
+                p1.tick();
+                p2.tick();
+                break;
         }
-        for (int i = fxs.size() - 1; i >= 0; i--) {
-            if (--fxs.get(i).life <= 0) fxs.remove(i);
-        }
-        if (burst0 > 0) burst0--;
-        if (burst1 > 0) burst1--;
-        if (p1.meter >= 100f && !full0) burst0 = 100;
-        if (p2.meter >= 100f && !full1) burst1 = 100;
-        full0 = p1.meter >= 100f;
-        full1 = p2.meter >= 100f;
+        lag1 += (Math.max(p1.hp, 0) - lag1) * (lag1 > p1.hp ? 0.03f : 1f);
+        lag2 += (Math.max(p2.hp, 0) - lag2) * (lag2 > p2.hp ? 0.03f : 1f);
+    }
+
+    private void fightStep(int in1, int in2) {
+        p1.input(in1);
+        p2.input(in2);
         if (hitstop > 0) {
             hitstop--;
             return;
         }
-        int h = held;
-        int edge = h & ~prevHeld;
-        prevHeld = h;
-        if (phase == INTRO) {
-            phaseT++;
-            p1.update(this);
-            p2.update(this);
-            if (phaseT == 100) snd.play(Snd.SWING2);
-            if (phaseT >= 150) phase = FIGHT;
-        } else if (phase == FIGHT) {
-            p1.l = (h & 1) != 0;
-            p1.r = (h & 2) != 0;
-            p1.u = (h & 4) != 0;
-            p1.d = (h & 128) != 0;
-            if ((edge & 1) != 0) {
-                if (frame - lastDirL < 14) p1.dash(-1, this);
-                lastDirL = frame;
-            }
-            if ((edge & 2) != 0) {
-                if (frame - lastDirR < 14) p1.dash(1, this);
-                lastDirR = frame;
-            }
-            if ((edge & 8) != 0) p1.pressA();
-            if ((edge & 16) != 0) p1.pressB();
-            if ((edge & 32) != 0) p1.pressC();
-            if ((edge & 64) != 0) p1.pressD();
-            p2.ai(this, diff);
-            p1.update(this);
-            p2.update(this);
-            separate();
-            updateProjs();
-            if (--timer <= 0 && phase == FIGHT) {
-                if (p1.hp > p2.hp) endRound(0);
-                else if (p2.hp > p1.hp) endRound(1);
-                else endRound(-1);
-            }
-        } else if (phase == KOWAIT) {
-            koT++;
-            p1.l = p1.r = p1.u = p1.d = false;
-            p2.l = p2.r = p2.u = p2.d = false;
-            if (koT % 3 == 0 || koT > 90) {
-                p1.update(this);
-                p2.update(this);
-            }
-            updateProjs();
-            if (koT == 70 && winner >= 0) {
-                Fighter w = winner == 0 ? p1 : p2;
-                if (w.state != Fighter.KO) {
-                    w.state = Fighter.WIN;
-                    w.t = 0;
-                }
-            }
-            if (koT > 200) {
-                if (winner >= 0) wins[winner]++;
-                if (wins[0] >= 2 || wins[1] >= 2) {
-                    phase = MATCHEND;
-                    phaseT = 0;
-                } else {
-                    round++;
-                    startRound();
-                }
-            }
-        } else if (phase == MATCHEND) {
-            phaseT++;
-            p1.update(this);
-            p2.update(this);
+        p1.canProj = p2.canProj = true;
+        for (Proj j : projs) {
+            if (j.owner == 0) p1.canProj = false;
+            else p2.canProj = false;
         }
-        disp1 += (p1.hp - disp1) * (disp1 > p1.hp ? 0.05f : 1f);
-        disp2 += (p2.hp - disp2) * (disp2 > p2.hp ? 0.05f : 1f);
-    }
-
-    private void separate() {
-        if (p1.grounded() && p2.grounded() && p1.state != Fighter.KO && p2.state != Fighter.KO) {
-            float d = p2.x - p1.x;
-            float min = 70f;
-            if (Math.abs(d) < min) {
-                float push = (min - Math.abs(d)) / 2f;
-                float s = d >= 0 ? 1f : -1f;
-                p1.x -= s * push;
-                p2.x += s * push;
-                p1.x = Math.max(stageL, Math.min(stageR, p1.x));
-                p2.x = Math.max(stageL, Math.min(stageR, p2.x));
-            }
+        p1.threat = threat(p1, 0);
+        p2.threat = threat(p2, 1);
+        p1.tick();
+        p2.tick();
+        spawnProjs(p1, 0);
+        spawnProjs(p2, 1);
+        // uji dulu keduanya, baru terapkan (bisa saling kena)
+        boolean h1 = test(p1, p2), h2 = test(p2, p1);
+        if (h1) apply(p1, p2);
+        if (h2) apply(p2, p1);
+        stepProjs(true);
+        limits();
+        drain();
+        if (p1.combo > 0 && (p2.state == Fighter.IDLE || p2.state == Fighter.WALK || p2.state == Fighter.JUMP
+                || p2.state == Fighter.ATK || p2.state == Fighter.DASH || p2.state == Fighter.BLOCK)) p1.combo = 0;
+        if (p2.combo > 0 && (p1.state == Fighter.IDLE || p1.state == Fighter.WALK || p1.state == Fighter.JUMP
+                || p1.state == Fighter.ATK || p1.state == Fighter.DASH || p1.state == Fighter.BLOCK)) p2.combo = 0;
+        if (p1.hp <= 0 || p2.hp <= 0) {
+            enterKO(p1.hp <= 0 && p2.hp <= 0 ? 2 : (p1.hp <= 0 ? 1 : 0));
+            return;
+        }
+        if (--timer <= 0) {
+            enterKO(p1.hp > p2.hp ? 0 : p2.hp > p1.hp ? 1 : 2);
+            resultKind = 1;
         }
     }
 
-    private void updateProjs() {
+    private boolean threat(Fighter f, int idx) {
+        Fighter o = f.opp;
+        if (o.state == Fighter.ATK && Math.abs(o.x - f.x) < 420f && o.mv != Fighter.M_C) return true;
+        for (Proj j : projs) {
+            if (j.owner != idx && Math.abs(j.x - f.x) < 450f && (j.x - f.x) * j.vx < 0) return true;
+        }
+        return false;
+    }
+
+    private void enterKO(int winner) {
+        phase = KOWAIT;
+        pt = 0;
+        roundWinner = winner;
+        resultKind = 0;
+        if (winner == 0 || winner == 2) p1.wins++;
+        if (winner == 1 || winner == 2) p2.wins++;
+        if (winner != 2 && timer > 0) {
+            shake = 14f;
+            flashScr = 0.6f;
+        }
+    }
+
+    private void endRound() {
+        if (p1.wins >= 2 || p2.wins >= 2) {
+            phase = MATCHEND;
+            pt = 0;
+            return;
+        }
+        round++;
+        resultKind = 0;
+        startRound();
+    }
+
+    private void spawnProjs(Fighter f, int idx) {
+        if (!f.spawnProj) return;
+        f.spawnProj = false;
+        Proj j = new Proj();
+        j.owner = idx;
+        j.x = f.x + f.face * 90f;
+        j.y = f.y - 170f;
+        j.vx = f.face * 13f;
+        j.life = 90;
+        projs.add(j);
+    }
+
+    private void stepProjs(boolean live) {
         for (int i = projs.size() - 1; i >= 0; i--) {
-            Proj q = projs.get(i);
-            q.x += q.vx;
-            q.life--;
-            boolean dead = q.life <= 0 || q.x < stageL - 200 || q.x > stageR + 200;
-            if (frame % 2 == 0) addPart(q.x - q.vx * 2, q.y + (rnd.nextFloat() - 0.5f) * 30, 0, 0, 14, 8, q.owner.id == 0 ? 0xFF80E8FF : 0xFFFF80E0, true);
-            Fighter def = q.owner.opp;
-            if (!dead && def.state != Fighter.KO) {
-                if (q.x > def.x - 42 - q.m.size * 0.5f && q.x < def.x + 42 + q.m.size * 0.5f && q.y > def.y - def.hurtH() && q.y < def.y + q.m.size * 0.2f) {
-                    hit(q.owner, def, q.m, q.x, q.y);
+            Proj j = projs.get(i);
+            j.x += j.vx;
+            j.life--;
+            boolean dead = j.life <= 0 || j.x < stageL - 200f || j.x > stageR + 200f;
+            if (live && !dead) {
+                Fighter a = j.owner == 0 ? p1 : p2, b = a.opp;
+                b.hurtBox(hu);
+                if (j.x > hu[0] - 30f && j.x < hu[2] + 30f && j.y > hu[1] - 40f && j.y < hu[3] + 20f && b.hittable()) {
+                    boolean blocked = b.canBlock();
+                    b.takeHit(a, PROJ_MV, 0, blocked);
+                    contact(b.x - a.face * 20f, j.y, blocked, 0.7f);
+                    hitstop = Math.max(hitstop, blocked ? 4 : 6);
                     dead = true;
-                }
-            }
-            if (!dead) {
-                for (int j = 0; j < projs.size(); j++) {
-                    Proj o = projs.get(j);
-                    if (o != q && o.owner != q.owner && Math.abs(o.x - q.x) < 50f) {
-                        spark((o.x + q.x) / 2f, q.y, 14, 0xFFFFFFFF, 8f);
-                        snd.play(Snd.BLOCK);
-                        dead = true;
-                        o.life = 0;
-                    }
                 }
             }
             if (dead) projs.remove(i);
         }
     }
 
-    // ===== latar =====
-    private void initScenery() {
-        Random r = new Random(9);
-        bld = new float[3 * 40][];
-        int k = 0;
-        for (int layer = 0; layer < 3; layer++) {
-            float x = -200;
-            for (int i = 0; i < 40; i++) {
-                float w = 90 + r.nextInt(150);
-                float hgt = 120 + layer * 20 + r.nextInt(170 - layer * 20);
-                bld[k++] = new float[]{layer, x, w, hgt, r.nextInt(3), r.nextFloat()};
-                x += w + r.nextInt(20);
-            }
+    private boolean test(Fighter a, Fighter b) {
+        if (!a.attackActive() || !b.hittable()) return false;
+        a.hitBox(hb);
+        b.hurtBox(hu);
+        return hb[0] < hu[2] && hb[2] > hu[0] && hb[1] < hu[3] && hb[3] > hu[1];
+    }
+
+    private void apply(Fighter a, Fighter b) {
+        Fighter.Mv m = Fighter.MV[a.mv];
+        int f = a.frameIdx();
+        boolean blocked = b.canBlock();
+        float d = b.takeHit(a, m, f, blocked);
+        a.hitMask |= 1 << f;
+        hitstop = Math.max(hitstop, m.hitstop - (blocked ? 2 : 0));
+        float cxp = (Math.max(hb[0], hu[0]) + Math.min(hb[2], hu[2])) / 2f;
+        float cyp = (Math.max(hb[1], hu[1]) + Math.min(hb[3], hu[3])) / 2f;
+        contact(cxp, cyp, blocked, d > 80f ? 1.5f : 1f);
+        if (!blocked) shake = Math.max(shake, Math.min(16f, 4f + d * 0.12f));
+    }
+
+    private void contact(float x, float y, boolean blocked, float big) {
+        snd.play(blocked ? Snd.BLOCK : (big > 1.2f ? Snd.HIT2 : Snd.HIT));
+        int n = blocked ? 8 : 14;
+        for (int i = 0; i < n; i++) {
+            Part q = new Part();
+            double a = rnd.nextDouble() * Math.PI * 2;
+            float s = (4f + rnd.nextFloat() * 10f) * big;
+            q.x = x;
+            q.y = y;
+            q.vx = (float) Math.cos(a) * s;
+            q.vy = (float) Math.sin(a) * s;
+            q.life = q.max = 12 + rnd.nextInt(8);
+            q.size = 3f + rnd.nextFloat() * 3f;
+            q.type = 1;
+            q.color = blocked ? 0xFF9FD8FF : (rnd.nextBoolean() ? 0xFFFFFFFF : 0xFFFF5A4A);
+            parts.add(q);
         }
-        stars = new float[90 * 3];
-        for (int i = 0; i < 90; i++) {
-            stars[i * 3] = r.nextFloat();
-            stars[i * 3 + 1] = r.nextFloat() * 520f;
-            stars[i * 3 + 2] = 1f + r.nextFloat() * 2f;
+        Part r = new Part();
+        r.x = x;
+        r.y = y;
+        r.life = r.max = 10;
+        r.size = 20f * big;
+        r.type = 2;
+        r.color = blocked ? 0xFF9FD8FF : 0xFFFFFFFF;
+        parts.add(r);
+    }
+
+    private void dust(float x, float y, int n) {
+        for (int i = 0; i < n; i++) {
+            Part q = new Part();
+            q.x = x + (rnd.nextFloat() - 0.5f) * 40f;
+            q.y = y;
+            q.vx = (rnd.nextFloat() - 0.5f) * 5f;
+            q.vy = -rnd.nextFloat() * 2f;
+            q.life = q.max = 18 + rnd.nextInt(10);
+            q.size = 8f + rnd.nextFloat() * 8f;
+            q.type = 0;
+            q.color = 0xFFB89CC8;
+            parts.add(q);
         }
     }
 
-    private void makeShaders() {
-        skyShader = new LinearGradient(0, 0, 0, 780, new int[]{0xFF07041A, 0xFF1E0A3C, 0xFF5A1658, 0xFF9A2A5A},
-                new float[]{0f, 0.45f, 0.8f, 1f}, Shader.TileMode.CLAMP);
-        moonShader = new RadialGradient(viewW / 2f, 280, 340, new int[]{0x99FF8090, 0x33C02060, 0x00000000},
-                new float[]{0.35f, 0.65f, 1f}, Shader.TileMode.CLAMP);
-        groundShader = new LinearGradient(0, Fighter.GROUND, 0, VH, 0xFF2A1630, 0xFF0A0510, Shader.TileMode.CLAMP);
-    }
-
-    private void updateAmbient() {
-        if (frame % 6 == 0 && parts.size() < 120) {
-            addPart(rnd.nextFloat() * viewW, -10, -1.5f - rnd.nextFloat() * 1.5f, 1.2f + rnd.nextFloat() * 1.5f, 400, 4 + rnd.nextFloat() * 3, 0xFFFF9AC0, false);
-        }
-    }
-
-    private void drawBg(Canvas c, float camX) {
-        p.setShader(skyShader);
-        p.setStyle(Paint.Style.FILL);
-        c.drawRect(-200, -100, viewW + 200, VH + 100, p);
-        p.setShader(null);
-        p.setColor(0xFFFFFFFF);
-        for (int i = 0; i < 90; i++) {
-            float tw = 0.5f + 0.5f * (float) Math.sin(frame * 0.05f + i);
-            p.setAlpha((int) (80 + 150 * tw));
-            c.drawCircle(stars[i * 3] * viewW, stars[i * 3 + 1], stars[i * 3 + 2], p);
-        }
-        p.setAlpha(255);
-        // bulan merah
-        p.setShader(moonShader);
-        c.drawCircle(viewW / 2f - camX * 0.02f, 280, 340, p);
-        p.setShader(null);
-        float mx = viewW / 2f - camX * 0.02f;
-        p.setColor(0xFFFF7A86);
-        c.drawCircle(mx, 280, 150, p);
-        p.setColor(0xFFE05068);
-        c.drawCircle(mx - 40, 250, 26, p);
-        c.drawCircle(mx + 52, 300, 34, p);
-        c.drawCircle(mx + 10, 220, 14, p);
-        // gedung tiga lapis
-        int[] cols = {0xFF2A1240, 0xFF1C0C30, 0xFF110620};
-        float[] par = {0.05f, 0.1f, 0.18f};
-        float[] base = {640f, 700f, 760f};
-        for (int i = 0; i < bld.length; i++) {
-            float[] b = bld[i];
-            int layer = (int) b[0];
-            float x = b[1] - camX * par[layer] + (viewW - 1600f) / 2f * 0.5f;
-            float top = base[layer] - b[3];
-            p.setColor(cols[layer]);
-            c.drawRect(x, top, x + b[2], base[layer] + 80, p);
-            if (b[4] == 1) {
-                path.reset();
-                path.moveTo(x - 8, top);
-                path.lineTo(x + b[2] / 2f, top - 50);
-                path.lineTo(x + b[2] + 8, top);
-                path.close();
-                c.drawPath(path, p);
-            }
-            if (layer >= 1) {
-                p.setColor(layer == 1 ? 0xFF886040 : 0xFFE0B060);
-                for (int wy = 0; wy < 5; wy++) {
-                    for (int wx = 0; wx < 3; wx++) {
-                        float f = (float) Math.sin(i * 7.1f + wx * 3.3f + wy * 1.7f);
-                        if (f > 0.15f) c.drawRect(x + 12 + wx * 28, top + 18 + wy * 30, x + 24 + wx * 28, top + 34 + wy * 30, p);
-                    }
+    private void drain() {
+        Fighter[] fs = {p1, p2};
+        for (Fighter f : fs) {
+            for (int i = 0; i < f.nsfx; i++) {
+                int id = f.sfx[i];
+                snd.play(id);
+                if (id == Snd.ULT) {
+                    ultBanner = 70f;
+                    flashScr = 0.8f;
+                    shake = Math.max(shake, 8f);
                 }
             }
-        }
-        // lantai
-        p.setShader(groundShader);
-        c.drawRect(-200, Fighter.GROUND, viewW + 200, VH + 100, p);
-        p.setShader(null);
-        p.setColor(0x55FF8090);
-        c.drawRect(-200, Fighter.GROUND - 2, viewW + 200, Fighter.GROUND + 3, p);
-        p.setColor(0x22FF6080);
-        c.drawRect(mx - 50, Fighter.GROUND + 4, mx + 50, VH, p);
-        p.setColor(0x22000000);
-        for (int i = 0; i < 12; i++) {
-            float y = Fighter.GROUND + 8 + i * i * 1.3f;
-            c.drawRect(-200, y, viewW + 200, y + 2, p);
+            f.nsfx = 0;
+            if (f.landed) {
+                f.landed = false;
+                dust(f.x, Fighter.GROUND, 6);
+            }
+            if (f.state == Fighter.DASH && f.tick == 1) dust(f.x, Fighter.GROUND, 5);
+            if (f.state == Fighter.ATK && f.mv == Fighter.M_D && f.tick < 20 && (f.tick & 1) == 0) {
+                Part q = new Part();
+                q.x = f.x + (rnd.nextFloat() - 0.5f) * 90f;
+                q.y = f.y - rnd.nextFloat() * 120f;
+                q.vx = 0;
+                q.vy = -3f - rnd.nextFloat() * 4f;
+                q.life = q.max = 24;
+                q.size = 5f;
+                q.type = 3;
+                q.color = 0xFFFF4060;
+                parts.add(q);
+            }
         }
     }
 
-    // ===== gambar =====
+    private void limits() {
+        Fighter[] fs = {p1, p2};
+        for (Fighter f : fs) clampF(f);
+        float dx = p2.x - p1.x;
+        boolean low = Math.abs(p1.y - p2.y) < 140f && p1.state != Fighter.DOWN && p2.state != Fighter.DOWN
+                && p1.state != Fighter.KO && p2.state != Fighter.KO;
+        if (low && Math.abs(dx) < 70f) {
+            int dir = dx > 0f ? 1 : dx < 0f ? -1 : p1.face;
+            float push = 70f - Math.abs(dx);
+            p1.x -= dir * push / 2f;
+            p2.x += dir * push / 2f;
+            clampF(p1);
+            clampF(p2);
+            if (Math.abs(p2.x - p1.x) < 70f) {
+                boolean w1 = p1.x <= stageL + Fighter.HALF + 0.5f || p1.x >= stageR - Fighter.HALF - 0.5f;
+                boolean w2 = p2.x <= stageL + Fighter.HALF + 0.5f || p2.x >= stageR - Fighter.HALF - 0.5f;
+                if (w2 && !w1) p1.x = p2.x - dir * 70f;
+                else p2.x = p1.x + dir * 70f;
+                clampF(p1);
+                clampF(p2);
+            }
+        }
+    }
+
+    private void clampF(Fighter f) {
+        float lo = stageL + Fighter.HALF, hi = stageR - Fighter.HALF;
+        if (f.x < lo) f.x = lo;
+        if (f.x > hi) f.x = hi;
+    }
+
+    private void stepParts() {
+        for (int i = parts.size() - 1; i >= 0; i--) {
+            Part q = parts.get(i);
+            q.x += q.vx;
+            q.y += q.vy;
+            if (q.type == 1) {
+                q.vx *= 0.9f;
+                q.vy *= 0.9f;
+            }
+            if (--q.life <= 0) parts.remove(i);
+        }
+    }
+
+    // ===================== menggambar =====================
     private void txt(Canvas c, String s, float x, float y, float size, int col, Paint.Align al) {
         tp.setTextSize(size);
         tp.setTextAlign(al);
         tp.setStyle(Paint.Style.STROKE);
-        tp.setStrokeWidth(size * 0.12f);
-        tp.setColor(0xFF000000);
+        tp.setStrokeWidth(size * 0.14f);
+        tp.setColor(0xCC000000);
         c.drawText(s, x, y, tp);
         tp.setStyle(Paint.Style.FILL);
         tp.setColor(col);
         c.drawText(s, x, y, tp);
     }
 
-    private void button(Canvas c, String s, float cx, float cy, float w, float h, int id, boolean hot) {
-        float x = cx - w / 2f, y = cy - h / 2f;
-        p.setStyle(Paint.Style.FILL);
-        p.setColor(hot ? 0xDD7A1030 : 0xCC140A24);
+    /** Tombol menu (koordinat dunia); area sentuh disimpan dalam piksel layar. */
+    private void button(Canvas c, int id, String label, float cx, float cy, float w, float h, int col) {
+        float sk = h * 0.25f;
         path.reset();
-        float sl = h * 0.25f;
-        path.moveTo(x + sl, y);
-        path.lineTo(x + w, y);
-        path.lineTo(x + w - sl, y + h);
-        path.lineTo(x, y + h);
+        path.moveTo(cx - w / 2f + sk, cy - h / 2f);
+        path.lineTo(cx + w / 2f + sk, cy - h / 2f);
+        path.lineTo(cx + w / 2f - sk, cy + h / 2f);
+        path.lineTo(cx - w / 2f - sk, cy + h / 2f);
         path.close();
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(col);
         c.drawPath(path, p);
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeWidth(3f);
-        p.setColor(0xFFFF4060);
+        p.setColor(0xFFFFFFFF);
         c.drawPath(path, p);
         p.setStyle(Paint.Style.FILL);
-        txt(c, s, cx, cy + h * 0.17f, h * 0.45f, 0xFFFFF0F0, Paint.Align.CENTER);
+        txt(c, label, cx, cy + h * 0.17f, h * 0.5f, 0xFFFFFFFF, Paint.Align.CENTER);
         Btn b = new Btn();
-        b.x = x;
-        b.y = y;
-        b.w = w;
-        b.h = h;
+        b.x = (cx - w / 2f - sk) * sc;
+        b.y = (cy - h / 2f) * sc;
+        b.w = (w + 2f * sk) * sc;
+        b.h = h * sc;
         b.id = id;
         nextBtns.add(b);
     }
@@ -847,443 +748,324 @@ final class GameView extends SurfaceView implements SurfaceHolder.Callback, Runn
         c.drawColor(0xFF000000);
         c.save();
         c.scale(sc, sc);
-        float mid = (p1.x + p2.x) / 2f;
-        float camX = mid - viewW / 2f;
-        float sx = shake > 0 ? (rnd.nextFloat() - 0.5f) * shake : 0f;
-        float sy = shake > 0 ? (rnd.nextFloat() - 0.5f) * shake : 0f;
-        c.translate(sx, sy);
-        drawBg(c, screen == PLAY ? camX : 0f);
-        if (screen == PLAY) {
-            float dist = Math.abs(p1.x - p2.x);
-            float z = 1f + 0.08f * Math.max(0f, Math.min(1f, (700f - dist) / 500f));
-            c.translate(viewW / 2f, 700f);
-            c.scale(z, z);
-            c.translate(-mid, -700f);
-        }
-        p1.shadow(c);
-        p2.shadow(c);
-        drawBeams(c);
-        // yang sedang menyerang digambar di depan
-        if (p1.state == Fighter.ATK) {
-            p2.draw(c, this);
-            p1.draw(c, this);
-        } else {
-            p1.draw(c, this);
-            p2.draw(c, this);
-        }
+        if (shake > 0) c.translate((rnd.nextFloat() - 0.5f) * shake, (rnd.nextFloat() - 0.5f) * shake);
+        drawArena(c);
+        drawFighters(c);
         drawProjs(c);
         drawParts(c);
         c.restore();
-        if (flashA > 0) {
-            p.setStyle(Paint.Style.FILL);
-            p.setColor(flashCol);
-            p.setAlpha((int) (flashA * 255));
-            c.drawRect(0, 0, sw, sh, p);
-            p.setAlpha(255);
-        }
-        // vinyet
-        p.setShader(new RadialGradient(sw / 2f, sh / 2f, sw * 0.65f, new int[]{0x00000000, 0x00000000, 0x99000000},
-                new float[]{0f, 0.6f, 1f}, Shader.TileMode.CLAMP));
-        c.drawRect(0, 0, sw, sh, p);
-        p.setShader(null);
         c.save();
         c.scale(sc, sc);
         if (screen == TITLE) drawTitle(c);
-        else if (screen == SELECT) drawSelect(c);
         else drawHud(c);
         c.restore();
         if (screen == PLAY) drawControls(c);
+        if (flashScr > 0) {
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(((int) (flashScr * 160f) << 24) | 0xFFFFFF);
+            c.drawRect(0, 0, sw, sh, p);
+        }
         btns = new ArrayList<>(nextBtns);
     }
 
-    private void drawBeams(Canvas c) {
-        Fighter[] fs = {p1, p2};
-        for (Fighter f : fs) {
-            if (f.state != Fighter.ATK || f.mv == null || !f.mv.beam) continue;
-            float ox = f.x + f.face * 70f, oy = f.y - 120f;
-            if (f.t < f.mv.startup) {
-                float k = f.t / (float) f.mv.startup;
-                p.setStyle(Paint.Style.FILL);
-                p.setColor(0x55FF70E0);
-                c.drawCircle(ox, oy, 20 + 60 * k, p);
-                p.setColor(0xAAFFFFFF);
-                c.drawCircle(ox, oy, 10 + 24 * k, p);
-            } else if (f.t < f.mv.startup + f.mv.active) {
-                int tt = f.t - f.mv.startup;
-                float th = 90f * (float) Math.min(1.0, tt / 4.0) * (1f - Math.max(0f, (tt - 26) / 8f)) * (0.9f + 0.1f * (float) Math.sin(frame));
-                float x2 = ox + f.face * 1700f;
-                float lo = Math.min(ox, x2), hi = Math.max(ox, x2);
-                int[] cs = {0x33FF50D0, 0x66FF80E8, 0xCCFFD0F8, 0xFFFFFFFF};
-                float[] hs = {1.0f, 0.7f, 0.42f, 0.2f};
-                p.setStyle(Paint.Style.FILL);
-                for (int i = 0; i < 4; i++) {
-                    p.setColor(cs[i]);
-                    c.drawRect(lo, oy - th * hs[i], hi, oy + th * hs[i], p);
+    private void drawArena(Canvas c) {
+        p.setStyle(Paint.Style.FILL);
+        p.setShader(skyShader);
+        c.drawRect(0, 0, viewW, Fighter.GROUND, p);
+        p.setShader(null);
+        p.setColor(0xFFFFFFFF);
+        for (int i = 0; i < 80; i++) {
+            float sx = stars[i * 3] % viewW;
+            p.setAlpha(120 + (i * 37) % 120);
+            c.drawCircle(sx, stars[i * 3 + 1], stars[i * 3 + 2], p);
+        }
+        p.setAlpha(255);
+        p.setShader(moonShader);
+        c.drawRect(0, 0, viewW, Fighter.GROUND, p);
+        p.setShader(null);
+        for (float[] b : bld) {
+            if (b == null) continue;
+            boolean front = b[3] > 0.5f;
+            p.setColor(front ? 0xFF14081F : 0xFF22103A);
+            float top = Fighter.GROUND - b[2] - (front ? 0f : 60f);
+            c.drawRect(b[0], top, b[0] + b[1], Fighter.GROUND, p);
+            p.setColor(front ? 0xFFFFC870 : 0xFFB08CFF);
+            for (int yy = 0; yy < (int) (b[2] / 36f); yy++) {
+                for (int xx = 0; xx < (int) (b[1] / 30f); xx++) {
+                    if (((int) b[0] * 7 + yy * 13 + xx * 29) % 5 == 0) {
+                        p.setAlpha(front ? 200 : 110);
+                        c.drawRect(b[0] + 10f + xx * 30f, top + 14f + yy * 36f, b[0] + 22f + xx * 30f, top + 30f + yy * 36f, p);
+                    }
                 }
-                p.setColor(0xFFFFFFFF);
-                c.drawCircle(ox, oy, th * 0.9f, p);
             }
+            p.setAlpha(255);
+        }
+        p.setShader(groundShader);
+        c.drawRect(0, Fighter.GROUND, viewW, VH, p);
+        p.setShader(null);
+        p.setColor(0x66FF70A0);
+        c.drawRect(0, Fighter.GROUND, viewW, Fighter.GROUND + 4f, p);
+        p.setColor(0x22FFFFFF);
+        for (int i = -10; i < 30; i++) {
+            float bx = viewW / 2f + i * 110f;
+            path.reset();
+            path.moveTo(bx, Fighter.GROUND + 4f);
+            path.lineTo(viewW / 2f + (bx - viewW / 2f) * 3.2f, VH);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(2f);
+            c.drawPath(path, p);
+        }
+        p.setStyle(Paint.Style.FILL);
+    }
+
+    private void drawFighters(Canvas c) {
+        drawFighter(c, p1, 0);
+        drawFighter(c, p2, 1);
+    }
+
+    private void drawFighter(Canvas c, Fighter f, int idx) {
+        // bayangan
+        float hgt = Math.max(0f, Fighter.GROUND - f.y);
+        float sw2 = Math.max(30f, 85f - hgt * 0.15f);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0x66000000);
+        c.drawOval(f.x - sw2, Fighter.GROUND - 8f, f.x + sw2, Fighter.GROUND + 12f, p);
+        boolean ultAura = f.state == Fighter.ATK && f.mv == Fighter.M_D && f.tick < 34;
+        if (ultAura) {
+            addP.setStyle(Paint.Style.FILL);
+            for (int i = 0; i < 3; i++) {
+                addP.setColor(0xFF301018);
+                c.drawCircle(f.x, f.y - 130f, 130f + i * 28f + (f.tick % 6) * 3f, addP);
+            }
+        }
+        boolean blink = f.inv > 0 && f.state != Fighter.ATK && (f.anim & 2) == 0 && f.state != Fighter.DASH && f.state != Fighter.KO;
+        if (!blink) {
+            Paint pp = spr[idx * 2 + (f.flash > 0 ? 1 : 0)];
+            atlas.draw(c, f.frame(), f.x, f.y, Fighter.SW, f.face < 0, pp);
+        }
+        if (f.guarding || f.state == Fighter.BLOCK) {
+            addP.setStyle(Paint.Style.STROKE);
+            addP.setStrokeWidth(10f);
+            addP.setColor(f.state == Fighter.BLOCK ? 0xFF60A0FF : 0xFF203860);
+            float sx = f.x + f.face * 46f;
+            c.drawArc(sx - 70f, f.y - 270f, sx + 70f, f.y - 10f, f.face > 0 ? -70f : 110f, 140f, false, addP);
+            addP.setStyle(Paint.Style.FILL);
         }
     }
 
     private void drawProjs(Canvas c) {
-        p.setStyle(Paint.Style.FILL);
-        for (Proj q : projs) {
-            int f = q.owner.id;
-            float s = q.m.size;
-            if (f == 0 && atlas.has("fxCres")) {
-                addP.setAlpha(255);
-                atlas.drawCenter(c, "fxCres", q.x, q.y, 0.85f, 0.85f, q.vx < 0, addP);
-            } else if (f == 0) {
-                float d = q.vx > 0 ? 1f : -1f;
-                path.reset();
-                path.moveTo(q.x - d * 10, q.y - s * 1.6f);
-                path.quadTo(q.x + d * s * 1.4f, q.y, q.x - d * 10, q.y + s * 1.6f);
-                path.quadTo(q.x + d * s * 0.5f, q.y, q.x - d * 10, q.y - s * 1.6f);
-                path.close();
-                p.setColor(0x6650E0FF);
-                c.save();
-                c.scale(1.35f, 1.35f, q.x, q.y);
-                c.drawPath(path, p);
-                c.restore();
-                p.setColor(0xFFB0F4FF);
-                c.drawPath(path, p);
-                p.setColor(0xFFFFFFFF);
-                c.save();
-                c.scale(0.6f, 0.6f, q.x, q.y);
-                c.drawPath(path, p);
-                c.restore();
-            } else {
-                p.setColor(0x44FF50D0);
-                c.drawCircle(q.x, q.y, s * 1.3f, p);
-                p.setColor(0x88FF80E8);
-                c.drawCircle(q.x, q.y, s * 0.95f, p);
-                p.setColor(0xFFFFC8F8);
-                c.drawCircle(q.x, q.y, s * 0.6f, p);
-                p.setColor(0xFFFFFFFF);
-                c.drawCircle(q.x, q.y, s * 0.3f, p);
+        for (Proj j : projs) {
+            float d = j.vx > 0 ? 1f : -1f;
+            // busur merah menyala (additif) + inti terang
+            for (int k = 0; k < 3; k++) {
+                addP.setStyle(Paint.Style.STROKE);
+                addP.setStrokeWidth(26f - k * 8f);
+                addP.setColor(k == 0 ? 0xFF701020 : k == 1 ? 0xFFD02840 : 0xFFFFC8C8);
+                c.drawArc(j.x - 70f, j.y - 110f, j.x + 70f, j.y + 110f, d > 0 ? -55f : 125f, 110f, false, addP);
             }
-        }
-    }
-
-    private void drawFx(Canvas c) {
-        for (Fx f : fxs) {
-            float k = f.life / f.max;
-            float sc2 = f.s * (1.35f - 0.35f * k);
-            Paint pt = f.add ? addP : spP;
-            pt.setAlpha((int) (255 * Math.min(1f, k * 1.6f)));
-            atlas.drawCenter(c, f.name, f.x, f.y, sc2, sc2, f.flip, pt);
+            addP.setStyle(Paint.Style.FILL);
+            addP.setColor(0xFF402028);
+            c.drawCircle(j.x - d * 50f, j.y, 40f, addP);
         }
     }
 
     private void drawParts(Canvas c) {
-        drawFx(c);
-        p.setStyle(Paint.Style.FILL);
         for (Part q : parts) {
-            float k = q.life / q.max;
-            int a = (int) (255 * Math.min(1f, k * 1.5f));
-            p.setColor((q.color & 0x00FFFFFF) | (a << 24));
-            if (q.glow) {
-                c.drawCircle(q.x, q.y, q.size * k, p);
+            float a = q.life / (float) q.max;
+            if (q.type == 1) {
+                addP.setStyle(Paint.Style.STROKE);
+                addP.setStrokeWidth(q.size * a + 1f);
+                addP.setColor(q.color);
+                c.drawLine(q.x, q.y, q.x - q.vx * 2.2f, q.y - q.vy * 2.2f, addP);
+            } else if (q.type == 2) {
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(6f * a + 1f);
+                p.setColor(q.color);
+                p.setAlpha((int) (a * 255));
+                c.drawCircle(q.x, q.y, q.size * (2.2f - a * 1.2f) * 1.5f, p);
+                p.setAlpha(255);
+            } else if (q.type == 3) {
+                addP.setStyle(Paint.Style.FILL);
+                addP.setColor(q.color);
+                c.drawCircle(q.x, q.y, q.size * a + 1f, addP);
             } else {
-                c.drawRect(q.x - q.size / 2, q.y - q.size / 2, q.x + q.size / 2, q.y + q.size / 2, p);
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(q.color);
+                p.setAlpha((int) (a * 90));
+                c.drawCircle(q.x, q.y, q.size * (1.4f - a * 0.4f), p);
+                p.setAlpha(255);
             }
         }
-    }
-
-    private int hpColor(float k) {
-        if (k > 0.5f) return 0xFF48E070;
-        if (k > 0.25f) return 0xFFF0D030;
-        return 0xFFFF3040;
-    }
-
-    private void bar(Canvas c, float x, float y, float w, float h, float k, float kd, boolean left, int col, int back) {
+        addP.setStyle(Paint.Style.FILL);
         p.setStyle(Paint.Style.FILL);
-        float sl = 18f;
-        p.setColor(0xCC000000);
-        drawSlant(c, x - 4, y - 4, w + 8, h + 8, sl, left);
-        p.setColor(back);
-        drawSlant(c, x, y, w, h, sl, left);
-        float wd = w * Math.max(0f, kd);
-        p.setColor(0xFFFFF0A0);
-        drawSlantFill(c, x, y, w, h, wd, sl, left);
-        p.setColor(col);
-        drawSlantFill(c, x, y, w, h, w * Math.max(0f, k), sl, left);
     }
 
-    private void drawSlant(Canvas c, float x, float y, float w, float h, float sl, boolean left) {
-        path.reset();
-        if (left) {
-            path.moveTo(x, y);
-            path.lineTo(x + w, y);
-            path.lineTo(x + w - sl, y + h);
-            path.lineTo(x, y + h);
-        } else {
-            path.moveTo(x, y);
-            path.lineTo(x + w, y);
-            path.lineTo(x + w, y + h);
-            path.lineTo(x + sl, y + h);
+    private void bar(Canvas c, float x, float y, float w, float h, float frac, int col, boolean right, int bg) {
+        float s = h * 0.5f;
+        frac = Math.max(0f, Math.min(1f, frac));
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(bg);
+        para(c, x, y, w, h, s);
+        if (frac > 0f) {
+            p.setColor(col);
+            if (right) para(c, x + w * (1f - frac), y, w * frac, h, s);
+            else para(c, x, y, w * frac, h, s);
         }
+    }
+
+    private void para(Canvas c, float x, float y, float w, float h, float s) {
+        path.reset();
+        path.moveTo(x + s, y);
+        path.lineTo(x + w + s, y);
+        path.lineTo(x + w, y + h);
+        path.lineTo(x, y + h);
         path.close();
         c.drawPath(path, p);
     }
 
-    private void drawSlantFill(Canvas c, float x, float y, float w, float h, float wd, float sl, boolean left) {
-        if (wd <= 1f) return;
-        c.save();
-        if (left) c.clipRect(x, y, x + wd, y + h);
-        else c.clipRect(x + w - wd, y, x + w, y + h);
-        drawSlant(c, x, y, w, h, sl, left);
-        c.restore();
-    }
-
-    private void portrait(Canvas c, Fighter f, boolean left, float x, float y, float sz) {
-        if (f.id == 0 && atlas.has("uiPort")) {
-            boolean hurt = f.state == Fighter.HIT || f.state == Fighter.KO;
-            float ph = sz * atlas.h("uiPort") / atlas.w("uiPort");
-            c.save();
-            if (!left) c.scale(-1f, 1f, x + sz / 2f, y);
-            spP.setAlpha(255);
-            atlas.drawBox(c, "uiPort", x, y, sz, ph, 0f, 1f, spP);
-            if (hurt && atlas.has("face1")) {
-                path.reset();
-                path.addRoundRect(x + sz * 0.2f, y + ph * 0.2f, x + sz * 0.8f, y + ph * 0.8f, 14, 14, Path.Direction.CW);
-                c.save();
-                c.clipPath(path);
-                atlas.drawBox(c, "face1", x + sz * 0.1f, y + ph * 0.1f, sz * 0.8f, ph * 0.8f, 0f, 1f, spP);
-                c.restore();
-            }
-            c.restore();
-        } else {
-            float cx = x + sz / 2f, cy = y + sz / 2f, r = sz * 0.5f;
-            path.reset();
-            path.moveTo(cx, cy - r);
-            path.lineTo(cx + r, cy);
-            path.lineTo(cx, cy + r);
-            path.lineTo(cx - r, cy);
-            path.close();
-            p.setStyle(Paint.Style.FILL);
-            p.setColor(0xFF3A1E6A);
-            c.drawPath(path, p);
-            p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(5f);
-            p.setColor(0xFFFF70E0);
-            c.drawPath(path, p);
-            p.setStyle(Paint.Style.FILL);
-            txt(c, "S", cx, cy + r * 0.3f, r * 1.0f, 0xFFFFD0F8, Paint.Align.CENTER);
-        }
-    }
-
     private void drawHud(Canvas c) {
-        float m = 210f;
-        float bw = viewW / 2f - m - 80f;
-        portrait(c, p1, true, 40f, 12f, 150f);
-        portrait(c, p2, false, viewW - 190f, 12f, 150f);
-        bar(c, m, 46, bw, 34, p1.hp / 1000f, disp1 / 1000f, true, hpColor(p1.hp / 1000f), 0xFF301020);
-        bar(c, viewW - m - bw, 46, bw, 34, p2.hp / 1000f, disp2 / 1000f, false, hpColor(p2.hp / 1000f), 0xFF301020);
-        txt(c, p1.name, m, 38, 30, 0xFFFFFFFF, Paint.Align.LEFT);
-        txt(c, p2.name, viewW - m, 38, 30, 0xFFFFFFFF, Paint.Align.RIGHT);
-        float mw = bw * 0.7f;
-        bar(c, m, 90, mw, 14, p1.meter / 100f, p1.meter / 100f, true, p1.meter >= 100f ? 0xFFFF70F0 : 0xFF40B8FF, 0xFF101830);
-        bar(c, viewW - m - mw, 90, mw, 14, p2.meter / 100f, p2.meter / 100f, false, p2.meter >= 100f ? 0xFFFF70F0 : 0xFF40B8FF, 0xFF101830);
-        if (atlas.has("uiInf")) {
-            float iw = 78f, ih = iw * atlas.h("uiInf") / atlas.w("uiInf");
-            spP.setAlpha(p1.meter >= 100f ? 255 : 110);
-            atlas.drawBox(c, "uiInf", m + mw + 4f, 97f - ih / 2f, iw, ih, 0f, 1f, spP);
-            spP.setAlpha(p2.meter >= 100f ? 255 : 110);
-            atlas.drawBox(c, "uiInf", viewW - m - mw - 4f - iw, 97f - ih / 2f, iw, ih, 0f, 1f, spP);
-            spP.setAlpha(255);
-        }
-        if (p1.meter >= 100f && (frame / 10) % 2 == 0) txt(c, "D: ULTIMATE", m + mw + 100f, 104, 22, 0xFFFF90F0, Paint.Align.LEFT);
-        p.setStyle(Paint.Style.FILL);
+        float mid = viewW / 2f;
+        float bw = Math.min(640f, mid - 210f);
+        // potret
+        portrait(c, p1, 0, 22f, 18f);
+        portrait(c, p2, 1, viewW - 142f, 18f);
+        // HP
+        float hy = 30f;
+        bar(c, 160f, hy, bw, 34f, lag1 / Fighter.MAXHP, 0xFFFFE070, false, 0xAA000000);
+        bar(c, 160f, hy, bw, 34f, p1.hp / Fighter.MAXHP, p1.hp < 250f ? 0xFFFF4050 : 0xFF40E0A0, false, 0x00000000);
+        bar(c, viewW - 160f - bw, hy, bw, 34f, lag2 / Fighter.MAXHP, 0xFFFFE070, true, 0xAA000000);
+        bar(c, viewW - 160f - bw, hy, bw, 34f, p2.hp / Fighter.MAXHP, p2.hp < 250f ? 0xFFFF4050 : 0xFF40E0A0, true, 0x00000000);
+        // meter
+        int mc1 = p1.meter >= 100f ? 0xFFFF60E0 : 0xFFB070FF;
+        int mc2 = p2.meter >= 100f ? 0xFFFF60E0 : 0xFFB070FF;
+        bar(c, 150f, 74f, bw * 0.6f, 14f, p1.meter / 100f, mc1, false, 0x99000000);
+        bar(c, viewW - 150f - bw * 0.6f, 74f, bw * 0.6f, 14f, p2.meter / 100f, mc2, true, 0x99000000);
+        txt(c, "ROSE", 168f, 112f, 26f, 0xFFFFFFFF, Paint.Align.LEFT);
+        txt(c, "SHADE", viewW - 168f, 112f, 26f, 0xFFFFFFFF, Paint.Align.RIGHT);
+        // waktu
+        txt(c, String.valueOf(Math.max(0, (timer + 59) / 60)), mid, 82f, 64f, 0xFFFFFFFF, Paint.Align.CENTER);
         for (int i = 0; i < 2; i++) {
-            p.setColor(wins[0] > i ? 0xFFFFD060 : 0x55FFFFFF);
-            c.drawCircle(m + 14 + i * 34, 126, 11, p);
-            p.setColor(wins[1] > i ? 0xFFFFD060 : 0x55FFFFFF);
-            c.drawCircle(viewW - m - 14 - i * 34, 126, 11, p);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(i < p1.wins ? 0xFFFFD060 : 0x66000000);
+            c.drawCircle(mid - 48f - i * 26f, 112f, 9f, p);
+            p.setColor(i < p2.wins ? 0xFFFFD060 : 0x66000000);
+            c.drawCircle(mid + 48f + i * 26f, 112f, 9f, p);
         }
-        int sec = Math.max(0, (timer + 59) / 60);
-        p.setColor(0xCC000000);
-        c.drawCircle(viewW / 2f, 66, 42, p);
+        if (phase != MATCHEND) button(c, 20, "II", mid, 168f, 90f, 44f, 0x99301850);
+        // kombo
+        if (p1.combo >= 2) txt(c, p1.combo + " HIT", 40f, 250f, 54f, 0xFFFFD060, Paint.Align.LEFT);
+        if (p2.combo >= 2) txt(c, p2.combo + " HIT", viewW - 40f, 250f, 54f, 0xFFFFD060, Paint.Align.RIGHT);
+        // pengumuman
+        if (phase == INTRO) {
+            if (pt < 55) txt(c, "ROUND " + round, mid, 400f, 120f, 0xFFFFFFFF, Paint.Align.CENTER);
+            else txt(c, "FIGHT!", mid, 400f, 140f, 0xFFFF5060, Paint.Align.CENTER);
+        } else if (phase == KOWAIT) {
+            String s = resultKind == 1 ? "TIME UP" : "K.O.";
+            if (roundWinner == 2 && resultKind == 1) s = "DRAW";
+            txt(c, s, mid, 400f, 170f, 0xFFFF5060, Paint.Align.CENTER);
+        }
+        if (ultBanner > 0) {
+            float a = Math.min(1f, ultBanner / 20f);
+            tp.setAlpha((int) (a * 255));
+            txt(c, "ULTIMATE", mid, 300f, 110f, 0xFFFF80C0, Paint.Align.CENTER);
+            tp.setAlpha(255);
+        }
+        if (phase == MATCHEND) {
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0xAA000000);
+            c.drawRect(0, 0, viewW, VH, p);
+            String s = p1.wins > p2.wins ? "YOU WIN!" : p2.wins > p1.wins ? "YOU LOSE" : "DRAW";
+            txt(c, s, mid, 360f, 150f, p1.wins > p2.wins ? 0xFFFFD060 : 0xFFFF5060, Paint.Align.CENTER);
+            button(c, 22, "REMATCH", mid, 520f, 360f, 84f, 0xCC8A2050);
+            button(c, 23, "MENU", mid, 640f, 360f, 84f, 0xCC30205A);
+        } else if (paused) {
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0xBB000000);
+            c.drawRect(0, 0, viewW, VH, p);
+            txt(c, "PAUSE", mid, 280f, 110f, 0xFFFFFFFF, Paint.Align.CENTER);
+            button(c, 21, "RESUME", mid, 400f, 360f, 84f, 0xCC8A2050);
+            button(c, 22, "RESTART", mid, 520f, 360f, 84f, 0xCC30205A);
+            button(c, 23, "MENU", mid, 640f, 360f, 84f, 0xCC30205A);
+        }
+    }
+
+    private void portrait(Canvas c, Fighter f, int idx, float x, float y) {
+        boolean hurt = f.flash > 0 || f.hp < 250f;
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0xCC1A0C2C);
+        c.drawRect(x - 4f, y - 4f, x + 128f, y + 128f, p);
+        Paint pp = spr[idx * 2];
+        c.save();
+        if (idx == 1) c.scale(-1f, 1f, x + 62f, y);
+        atlas.drawBox(c, hurt ? "face1" : "face0", x, y, 124f, 124f, pp);
+        c.restore();
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeWidth(4f);
-        p.setColor(0xFFFF4060);
-        c.drawCircle(viewW / 2f, 66, 42, p);
+        p.setColor(idx == 0 ? 0xFFFF7090 : 0xFF70C8FF);
+        c.drawRect(x - 4f, y - 4f, x + 128f, y + 128f, p);
         p.setStyle(Paint.Style.FILL);
-        txt(c, String.valueOf(sec), viewW / 2f, 84, 52, sec <= 10 ? 0xFFFF6070 : 0xFFFFFFFF, Paint.Align.CENTER);
-        // tanda BURST saat bar penuh
-        int[] bt = {burst0, burst1};
-        for (int i = 0; i < 2; i++) {
-            if (bt[i] > 0 && atlas.has("uiBurst")) {
-                float k = Math.min(1f, bt[i] / 20f);
-                float bw2 = 260f, bh2 = bw2 * atlas.h("uiBurst") / atlas.w("uiBurst");
-                float bx = i == 0 ? m : viewW - m - bw2;
-                spP.setAlpha((int) (255 * k));
-                atlas.drawBox(c, "uiBurst", bx, 150f, bw2, bh2, 0f, 1f, spP);
-                spP.setAlpha(255);
-            }
-        }
-        // kombo
-        if (comboT > 0 && comboN >= 2) {
-            float x = comboSide == 0 ? 70f : viewW - 70f - 200f;
-            Paint.Align al = Paint.Align.CENTER;
-            float cx2 = x + 100f;
-            if (atlas.has("uiCombo")) {
-                float cw = 200f, chh = cw * atlas.h("uiCombo") / atlas.w("uiCombo");
-                spP.setAlpha(255);
-                atlas.drawBox(c, "uiCombo", x, 250f, cw, chh * 0.30f, 0f, 0.30f, spP);
-                atlas.drawBox(c, "uiCombo", x, 250f + chh * 0.30f + 70f, cw, chh * 0.24f, 0.76f, 1f, spP);
-            } else {
-                txt(c, "COMBO", cx2, 280, 40, 0xFFFFFFFF, al);
-            }
-            txt(c, String.valueOf(comboN), cx2, 405, 120, 0xFFFF2A3A, al);
-            txt(c, "DAMAGE " + (int) comboDmg, cx2, 520, 28, 0xFFFFFFFF, al);
-        }
-        button(c, "II", viewW - 60f, 190f, 80f, 54f, 20, false);
-        if (phase == INTRO) {
-            if (phaseT < 100) {
-                float k = Math.min(1f, phaseT / 12f);
-                txt(c, "ROUND " + round, viewW / 2f, 400, 110 * (2f - k), 0xFFFFFFFF, Paint.Align.CENTER);
-            } else {
-                float k = Math.min(1f, (phaseT - 100) / 6f);
-                txt(c, "FIGHT!", viewW / 2f, 410, 150 * (1.6f - 0.6f * k), 0xFFFF5068, Paint.Align.CENTER);
-            }
-        } else if (phase == KOWAIT) {
-            if (winner >= 0) txt(c, "K.O.", viewW / 2f, 410, 190, 0xFFFF3040, Paint.Align.CENTER);
-            else txt(c, "SERI", viewW / 2f, 410, 150, 0xFFFFFFFF, Paint.Align.CENTER);
-        } else if (phase == MATCHEND) {
-            boolean won = wins[0] >= 2;
-            String ch = won ? "chibi" : "uiChibi";
-            if (atlas.has(ch)) {
-                float hh = 300f, ww = hh * atlas.w(ch) / atlas.h(ch);
-                spP.setAlpha(255);
-                atlas.drawBox(c, ch, viewW / 2f - 520f - ww / 2f, 330f, ww, hh, 0f, 1f, spP);
-            }
-            txt(c, won ? "KAMU MENANG!" : "KAMU KALAH", viewW / 2f, 360, 120, won ? 0xFFFFE070 : 0xFFFF6070, Paint.Align.CENTER);
-            txt(c, (wins[0] >= 2 ? p1.name : p2.name) + " menguasai malam", viewW / 2f, 415, 36, 0xFFFFFFFF, Paint.Align.CENTER);
-            if (phaseT > 40) {
-                button(c, "MAIN LAGI", viewW / 2f - 190f, 520, 330, 78, 23, true);
-                button(c, "GANTI KARAKTER", viewW / 2f + 190f, 520, 330, 78, 24, false);
-                button(c, "MENU UTAMA", viewW / 2f, 620, 330, 78, 25, false);
-            }
-        }
-        if (paused) {
-            p.setColor(0xCC000000);
-            c.drawRect(-200, 0, viewW + 200, VH, p);
-            if (atlas.has("chibi")) {
-                float hh = 280f, ww = hh * atlas.w("chibi") / atlas.h("chibi");
-                spP.setAlpha(255);
-                atlas.drawBox(c, "chibi", viewW / 2f - 420f - ww / 2f, 250f, ww, hh, 0f, 1f, spP);
-            }
-            txt(c, "JEDA", viewW / 2f, 330, 120, 0xFFFFFFFF, Paint.Align.CENTER);
-            nextBtns.clear();
-            button(c, "LANJUT", viewW / 2f, 440, 360, 82, 21, true);
-            button(c, "MENU UTAMA", viewW / 2f, 550, 360, 82, 22, false);
-        }
     }
+
     private void drawTitle(Canvas c) {
-        float cx = viewW / 2f;
-        tp.setTextSize(170);
-        tp.setTextAlign(Paint.Align.CENTER);
-        tp.setStyle(Paint.Style.STROKE);
-        tp.setStrokeWidth(18f);
-        tp.setColor(0xFF200010);
-        c.drawText("LUNAR CLASH", cx, 270, tp);
-        tp.setStyle(Paint.Style.FILL);
-        tp.setShader(new LinearGradient(0, 130, 0, 280, 0xFFFFFFFF, 0xFFFF5070, Shader.TileMode.CLAMP));
-        c.drawText("LUNAR CLASH", cx, 270, tp);
-        tp.setShader(null);
-        txt(c, "Duel di bawah bulan merah", cx, 330, 38, 0xFFFFC0D0, Paint.Align.CENTER);
-        button(c, "LAWAN CPU", cx, 520, 380, 84, 1, true);
-        String[] dn = {"MUDAH", "NORMAL", "SULIT"};
-        button(c, "KESULITAN: " + dn[diff], cx - 215f, 630, 400, 70, 2, false);
-        button(c, "SUARA: " + (soundOn ? "NYALA" : "MATI"), cx + 215f, 630, 400, 70, 3, false);
-        if (atlas.has("emblem")) {
-            float hh = 340f, ww = hh * atlas.w("emblem") / atlas.h("emblem");
-            spP.setAlpha(230);
-            atlas.drawBox(c, "emblem", cx - 560f - ww / 2f, 400f, ww, hh, 0f, 1f, spP);
-            atlas.drawBox(c, "emblem", cx + 560f - ww / 2f, 400f, ww, hh, 0f, 1f, spP);
-            spP.setAlpha(255);
-        }
-        tA.x = cx - 700f;
-        tB.x = cx + 700f;
-        tA.draw(c, this);
-        tB.draw(c, this);
+        float mid = viewW / 2f;
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0x55000000);
+        c.drawRect(0, 0, viewW, VH, p);
+        txt(c, "LUNAR CLASH", mid, 200f, 150f, 0xFFFFFFFF, Paint.Align.CENTER);
+        txt(c, "ROSE  vs  SHADE", mid, 270f, 44f, 0xFFFF90B0, Paint.Align.CENTER);
+        button(c, 1, "START", mid, 450f, 380f, 90f, 0xCC8A2050);
+        String[] dn = {"EASY", "NORMAL", "HARD"};
+        button(c, 2, "AI: " + dn[diff], mid, 570f, 380f, 76f, 0xCC30205A);
+        button(c, 3, soundOn ? "SOUND: ON" : "SOUND: OFF", mid, 670f, 380f, 76f, 0xCC30205A);
+        txt(c, "A A A = kombo   C = tembakan   D = ultimate (meter penuh)", mid, 800f, 30f, 0xFFFFFFFF, Paint.Align.CENTER);
     }
-    private void drawSelect(Canvas c) {
-        float cx = viewW / 2f;
-        txt(c, "PILIH PETARUNG", cx, 100, 76, 0xFFFFFFFF, Paint.Align.CENTER);
-        String[][] info = {
-                {"REYN VALKYRIE", "Sang Pedang Harapan", "A tebas, B tebasan berat, hit lanjut A", "C gelombang sabit, D tusukan bulan"},
-                {"SERAPHINE", "Penyihir sabit cahaya", "A ketukan sabit, B sapuan lebar", "C bola sihir, D sinar bulan"}};
-        for (int i = 0; i < 2; i++) {
-            float x = cx + (i == 0 ? -330f : 330f);
-            path.reset();
-            path.addRoundRect(x - 290, 150, x + 290, 770, 24, 24, Path.Direction.CW);
-            p.setStyle(Paint.Style.FILL);
-            p.setColor(0xDD140A24);
-            c.drawPath(path, p);
-            c.save();
-            c.clipPath(path);
-            if (i == 0 && atlas.has("poster")) {
-                float pw = 580f, ph = pw * atlas.h("poster") / atlas.w("poster");
-                spP.setAlpha(255);
-                atlas.drawBox(c, "poster", x - 290f, 150f, pw, ph, 0f, 1f, spP);
-            } else if (i == 1) {
-                Fighter pv = tB;
-                pv.x = x;
-                pv.y = 640f;
-                pv.face = -1;
-                c.save();
-                c.scale(1.15f, 1.15f, x, 640f);
-                pv.draw(c, this);
-                c.restore();
-                pv.y = Fighter.GROUND;
-            }
-            p.setStyle(Paint.Style.FILL);
-            p.setShader(new LinearGradient(0, 590, 0, 770, 0x00000000, 0xEE000000, Shader.TileMode.CLAMP));
-            c.drawRect(x - 290, 590, x + 290, 770, p);
-            p.setShader(null);
-            c.restore();
-            p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(4f);
-            p.setColor(0xFFFF4060);
-            c.drawPath(path, p);
-            p.setStyle(Paint.Style.FILL);
-            txt(c, info[i][0], x, 664, 46, 0xFFFFE070, Paint.Align.CENTER);
-            txt(c, info[i][1], x, 696, 26, 0xFFFFFFFF, Paint.Align.CENTER);
-            txt(c, info[i][2], x, 728, 22, 0xFFFFC0D0, Paint.Align.CENTER);
-            txt(c, info[i][3], x, 756, 22, 0xFFFFC0D0, Paint.Align.CENTER);
-            Btn b = new Btn();
-            b.x = x - 290;
-            b.y = 150;
-            b.w = 580;
-            b.h = 620;
-            b.id = 10 + i;
-            nextBtns.add(b);
-        }
-        txt(c, "Ketuk kartu untuk bertarung   |   ketuk ◄ ► dua kali = lari", cx, 850, 28, 0xFFFFFFFF, Paint.Align.CENTER);
-    }
+
     private void drawControls(Canvas c) {
         float[] k = ctl();
-        String[] lb = {"◄", "►", "▲", "A", "B", "C", "D", "▼"};
-        int[] colr = {0xFFB0B8E0, 0xFFB0B8E0, 0xFFB0B8E0, 0xFF80E0FF, 0xFFFFC060, 0xFFFF80E0, 0xFFFF5060, 0xFFB0B8E0};
+        String[] lb = {"", "", "", "A", "B", "C", "D", "DASH", "GUARD"};
+        int[] col = {0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFF8090, 0xFFFFB050, 0xFF60D8FF, 0xFFFF70E0, 0xFF80FF90, 0xFF80A0FF};
         int h = held;
-        for (int i = 0; i < 8; i++) {
-            boolean on = (h & (1 << i)) != 0;
+        for (int i = 0; i < Fighter.NB; i++) {
+            float x = k[i * 3], y = k[i * 3 + 1], r = k[i * 3 + 2];
+            boolean on = (h >> i & 1) != 0;
+            boolean ready = i == 6 && p1.meter >= 100f;
             p.setStyle(Paint.Style.FILL);
-            p.setColor(on ? 0x88FFFFFF : 0x33000000);
-            c.drawCircle(k[i * 3], k[i * 3 + 1], k[i * 3 + 2], p);
+            p.setColor(on ? 0x88FFFFFF : 0x44000000);
+            c.drawCircle(x, y, r, p);
             p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(4f);
-            p.setColor((colr[i] & 0x00FFFFFF) | 0xAA000000);
-            c.drawCircle(k[i * 3], k[i * 3 + 1], k[i * 3 + 2], p);
+            p.setStrokeWidth(ready ? r * 0.12f : r * 0.07f);
+            p.setColor(col[i]);
+            p.setAlpha(ready ? 255 : on ? 255 : 170);
+            c.drawCircle(x, y, r, p);
+            p.setAlpha(255);
             p.setStyle(Paint.Style.FILL);
-            tp.setTextSize(k[i * 3 + 2] * 0.9f);
-            tp.setTextAlign(Paint.Align.CENTER);
-            tp.setStyle(Paint.Style.FILL);
-            tp.setColor((colr[i] & 0x00FFFFFF) | 0xCC000000);
-            c.drawText(lb[i], k[i * 3], k[i * 3 + 1] + k[i * 3 + 2] * 0.32f, tp);
+            p.setColor(on ? 0xFF000000 : 0xDDFFFFFF);
+            if (i < 3) {
+                float s = r * 0.42f;
+                path.reset();
+                if (i == 0) {
+                    path.moveTo(x - s, y);
+                    path.lineTo(x + s * 0.8f, y - s);
+                    path.lineTo(x + s * 0.8f, y + s);
+                } else if (i == 1) {
+                    path.moveTo(x + s, y);
+                    path.lineTo(x - s * 0.8f, y - s);
+                    path.lineTo(x - s * 0.8f, y + s);
+                } else {
+                    path.moveTo(x, y - s);
+                    path.lineTo(x - s, y + s * 0.8f);
+                    path.lineTo(x + s, y + s * 0.8f);
+                }
+                path.close();
+                c.drawPath(path, p);
+            } else {
+                float ts = i >= 7 ? r * 0.42f : r * 0.9f;
+                tp.setTextAlign(Paint.Align.CENTER);
+                tp.setStyle(Paint.Style.FILL);
+                tp.setTextSize(ts);
+                tp.setColor(on ? 0xFF000000 : 0xFFFFFFFF);
+                c.drawText(lb[i], x, y + ts * 0.35f, tp);
+            }
         }
     }
 }

@@ -13,7 +13,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.util.HashMap;
 
-/** Atlas sprite Reyn: potongan dari lembar aset, tanpa latar. */
+/** Atlas sprite: tiap frame punya titik jangkar (ax, ay) tepat di telapak kaki. */
 final class Atlas {
     private Bitmap bm;
     private final HashMap<String, int[]> map = new HashMap<>();
@@ -23,17 +23,19 @@ final class Atlas {
 
     void load(Context c) {
         try {
-            InputStream in = c.getAssets().open("reyn_atlas.png");
+            InputStream in = c.getAssets().open("atlas.png");
             BitmapFactory.Options o = new BitmapFactory.Options();
             o.inScaled = false;
             bm = BitmapFactory.decodeStream(in, null, o);
             in.close();
-            BufferedReader r = new BufferedReader(new InputStreamReader(c.getAssets().open("reyn_atlas.txt")));
+            BufferedReader r = new BufferedReader(new InputStreamReader(c.getAssets().open("atlas.txt")));
             String ln;
             while ((ln = r.readLine()) != null) {
                 String[] p = ln.trim().split(" ");
-                if (p.length == 5) {
-                    map.put(p[0], new int[]{Integer.parseInt(p[1]), Integer.parseInt(p[2]), Integer.parseInt(p[3]), Integer.parseInt(p[4])});
+                if (p.length == 7) {
+                    int[] a = new int[6];
+                    for (int i = 0; i < 6; i++) a[i] = Integer.parseInt(p[i + 1]);
+                    map.put(p[0], a);
                 }
             }
             r.close();
@@ -47,27 +49,22 @@ final class Atlas {
         return ok && map.containsKey(n);
     }
 
-    float w(String n) {
+    /** Jarak dari jangkar ke ujung kanan sprite (piksel atlas). */
+    float fwd(String n) {
         int[] a = map.get(n);
-        return a == null ? 0 : a[2];
+        return a == null ? 0 : a[2] - a[4];
     }
 
-    float h(String n) {
-        int[] a = map.get(n);
-        return a == null ? 0 : a[3];
-    }
-
-    /** Gambar dengan titik jangkar di tengah-bawah. */
-    void draw(Canvas c, String n, float ax, float ay, float sx, float sy, boolean flip, Paint p) {
+    /** Gambar dengan jangkar di (fx, fy); skala s; flip = menghadap kiri. */
+    void draw(Canvas c, String n, float fx, float fy, float s, boolean flip, Paint p) {
         if (!ok) return;
         int[] a = map.get(n);
         if (a == null) return;
         src.set(a[0], a[1], a[0] + a[2], a[1] + a[3]);
-        float w = a[2] * sx, h = a[3] * sy;
-        dst.set(ax - w / 2f, ay - h, ax + w / 2f, ay);
+        dst.set(fx - a[4] * s, fy - a[5] * s, fx - a[4] * s + a[2] * s, fy - a[5] * s + a[3] * s);
         if (flip) {
             c.save();
-            c.scale(-1f, 1f, ax, ay);
+            c.scale(-1f, 1f, fx, fy);
             c.drawBitmap(bm, src, dst, p);
             c.restore();
         } else {
@@ -75,19 +72,12 @@ final class Atlas {
         }
     }
 
-    /** Gambar dengan titik jangkar di tengah. */
-    void drawCenter(Canvas c, String n, float cx, float cy, float sx, float sy, boolean flip, Paint p) {
-        int[] a = map.get(n);
-        if (a == null) return;
-        draw(c, n, cx, cy + a[3] * sy / 2f, sx, sy, flip, p);
-    }
-
-    /** Gambar ke kotak tujuan (bagian src boleh dipotong: fraksi y0..y1). */
-    void drawBox(Canvas c, String n, float x, float y, float w, float h, float fy0, float fy1, Paint p) {
+    /** Gambar ke kotak tujuan (untuk potret). */
+    void drawBox(Canvas c, String n, float x, float y, float w, float h, Paint p) {
         if (!ok) return;
         int[] a = map.get(n);
         if (a == null) return;
-        src.set(a[0], a[1] + Math.round(a[3] * fy0), a[0] + a[2], a[1] + Math.round(a[3] * fy1));
+        src.set(a[0], a[1], a[0] + a[2], a[1] + a[3]);
         dst.set(x, y, x + w, y + h);
         c.drawBitmap(bm, src, dst, p);
     }

@@ -108,6 +108,8 @@ final class Fighter {
     float maxhp = MAXHP, dmgMul = 1f, sz = 1f;
     boolean human, aggro, boss;
     int cdB, cdC;
+    float wvx, wvz, walkPh;
+    static final float WALK_F = 5.0f, WALK_B = 3.6f, WALK_Z = 3.3f, STRIDE = 19f;
     final int[] hitTgt = new int[8];
     int face = 1, state = IDLE, mv, tick, anim, stun, flash, inv, dashCool, hitMask, combo, juggle;
     float hp = MAXHP, meter;
@@ -160,6 +162,7 @@ final class Fighter {
         y = GROUND + z;
         cdB = cdC = 0;
         comboT = 0;
+        wvx = wvz = walkPh = 0f;
         for (int i = 0; i < 8; i++) hitTgt[i] = 0;
         vx = vy = 0;
         face = f;
@@ -267,8 +270,9 @@ final class Fighter {
                 return IDLE_SEQ[(anim / 5) % 12];
             case WALK: {
                 int dir = ((in & BR) != 0 ? 1 : 0) - ((in & BL) != 0 ? 1 : 0);
-                if (dir == face || dir == 0) return RUN[(anim / 3) % 12];
-                return RUN[11 - (anim / 4) % 12];
+                int fi = ((int) walkPh) % 12;
+                if (dir == face || dir == 0) return RUN[fi];
+                return RUN[11 - fi];
             }
             case JUMP:
                 if (airT < 3) return "jp0";
@@ -374,7 +378,7 @@ final class Fighter {
         if (use(BJUMP)) {
             state = JUMP;
             vy = -21f;
-            vx = dir * 7f;
+            vx = dir * 5.2f;
             vsx = 1.18f;
             vsy = 0.8f;
             airT = 0;
@@ -424,8 +428,8 @@ final class Fighter {
                 break;
             case WALK: {
                 int dir = ((in & BR) != 0 ? 1 : 0) - ((in & BL) != 0 ? 1 : 0);
-                tsy0 = 1f + 0.03f * Math.abs((float) Math.sin(anim * 0.4f));
-                tr = (dir == face ? 6f : -3f) * face;
+                tsy0 = 1f + 0.016f * Math.abs((float) Math.sin(walkPh * 1.05f));
+                tr = (dir == face ? 2.5f : -1.5f) * face;
                 break;
             }
             case JUMP:
@@ -493,6 +497,7 @@ final class Fighter {
 
     private void tick0() {
         anim++;
+        if (state != IDLE && state != WALK) wvx = wvz = 0f;
         if (landT > 0) landT--;
         if (flash > 0) flash--;
         if (inv > 0) inv--;
@@ -518,14 +523,19 @@ final class Fighter {
                 if (guarding) {
                     state = IDLE;
                     vx = 0;
-                } else if (dir != 0 || zd != 0) {
-                    state = WALK;
-                    float k = dir != 0 && zd != 0 ? 0.82f : 1f;
-                    x += dir * (dir == face ? 8f : 5.5f) * k;
-                    moveZ(zd * 5f * k);
-                } else {
-                    state = IDLE;
                 }
+                float k = dir != 0 && zd != 0 ? 0.85f : 1f;
+                float sp = human ? 1f : 0.9f;
+                float tvx = guarding || dir == 0 ? 0f : dir * (dir == face ? WALK_F : WALK_B) * k * sp;
+                float tvz = guarding ? 0f : zd * WALK_Z * k * sp;
+                wvx += (tvx - wvx) * 0.18f;
+                wvz += (tvz - wvz) * 0.18f;
+                if (tvx == 0f && Math.abs(wvx) < 0.2f) wvx = 0f;
+                if (tvz == 0f && Math.abs(wvz) < 0.2f) wvz = 0f;
+                x += wvx;
+                if (wvz != 0f) moveZ(wvz);
+                walkPh += (Math.abs(wvx) + Math.abs(wvz) * 0.7f) / STRIDE;
+                if (!guarding) state = Math.abs(wvx) > 0.7f || Math.abs(wvz) > 0.7f || dir != 0 || zd != 0 ? WALK : IDLE;
                 break;
             }
             case JUMP: {

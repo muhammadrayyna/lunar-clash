@@ -8,8 +8,10 @@ import java.util.Random;
  */
 final class Fighter {
     static final int IDLE = 0, WALK = 1, JUMP = 2, ATK = 3, HIT = 4, BLOCK = 5, LAUNCH = 6, DOWN = 7, KO = 8, WIN = 9, DASH = 10;
-    static final int BL = 1, BR = 2, BU = 4, BA = 8, BB = 16, BC = 32, BD = 64, BDASH = 128, BGUARD = 256;
-    static final int NB = 9;
+    static final int BL = 1, BR = 2, BU = 4, BA = 8, BB = 16, BC = 32, BD = 64, BDASH = 128, BGUARD = 256, BDN = 512, BJUMP = 1024;
+    static final int NB = 11;
+    static final float ZMIN = -110f, ZMAX = 90f;
+    static final int CD_B = 240, CD_C = 360;
     static final float GROUND = 760f, SW = 1.4f, HIT_SCALE = 0.8f, HALF = 38f, BODY = 270f, GRAV = 1.05f;
     static final int M_A1 = 0, M_A2 = 1, M_A3 = 2, M_B = 3, M_C = 4, M_D = 5, M_AIR = 6;
     static final int MAXHP = 1000;
@@ -101,9 +103,15 @@ final class Fighter {
 
     final int side;
     Fighter opp;
-    float x, y = GROUND, vx, vy;
+    float x, y = GROUND, vx, vy, gz;
+    int id;
+    float maxhp = MAXHP, dmgMul = 1f, sz = 1f;
+    boolean human, aggro, boss;
+    int cdB, cdC;
+    final int[] hitTgt = new int[8];
     int face = 1, state = IDLE, mv, tick, anim, stun, flash, inv, dashCool, hitMask, combo, juggle;
     float hp = MAXHP, meter;
+    int comboT;
     int wins;
     boolean backDash, spawned, airUsed, ko, guarding, threat, canProj = true, spawnProj, landed;
     int in, prev, landT, airT, guardT, lastF = -1, actStart = -1;
@@ -129,14 +137,36 @@ final class Fighter {
     }
 
     void reset(float px, int f) {
+        reset(px, 0f, f);
+    }
+
+    float gy() {
+        return GROUND + gz;
+    }
+
+    private int dirNow() {
+        return ((in & BR) != 0 ? 1 : 0) - ((in & BL) != 0 ? 1 : 0);
+    }
+
+    private void moveZ(float d) {
+        boolean g = ground();
+        gz = Math.max(ZMIN, Math.min(ZMAX, gz + d));
+        if (g) y = GROUND + gz;
+    }
+
+    void reset(float px, float z, int f) {
         x = px;
-        y = GROUND;
+        gz = z;
+        y = GROUND + z;
+        cdB = cdC = 0;
+        comboT = 0;
+        for (int i = 0; i < 8; i++) hitTgt[i] = 0;
         vx = vy = 0;
         face = f;
         state = IDLE;
         mv = 0;
         tick = anim = stun = flash = inv = dashCool = hitMask = combo = juggle = 0;
-        hp = MAXHP;
+        hp = maxhp;
         ko = false;
         guarding = false;
         airUsed = false;
@@ -190,7 +220,7 @@ final class Fighter {
     }
 
     boolean ground() {
-        return y >= GROUND - 0.5f;
+        return y >= gy() - 0.5f;
     }
 
     int frameIdx() {
@@ -206,27 +236,27 @@ final class Fighter {
     boolean attackActive() {
         if (state != ATK) return false;
         int f = frameIdx();
-        return MV[mv].act[f] && (hitMask >> f & 1) == 0;
+        return MV[mv].act[f];
     }
 
     /** Kotak hurt: {x0, y0, x1, y1}. */
     void hurtBox(float[] o) {
-        float h = state == DOWN || state == KO ? 70f : BODY;
-        o[0] = x - HALF;
+        float h = state == DOWN || state == KO ? 70f * sz : BODY * sz;
+        o[0] = x - HALF * sz;
         o[1] = y - h;
-        o[2] = x + HALF;
+        o[2] = x + HALF * sz;
         o[3] = y;
     }
 
     /** Kotak serang dari frame yang sedang tampil. */
     void hitBox(float[] o) {
         Mv m = MV[mv];
-        float reach = atlas.fwd(m.fr[frameIdx()]) * SW * HIT_SCALE;
+        float reach = atlas.fwd(m.fr[frameIdx()]) * SW * sz * HIT_SCALE;
         float a = x - face * 12f, b = x + face * reach;
         o[0] = Math.min(a, b);
         o[2] = Math.max(a, b);
-        o[1] = y + m.hy0;
-        o[3] = y + m.hy1;
+        o[1] = y + m.hy0 * sz;
+        o[3] = y + m.hy1 * sz;
     }
 
     String frame() {
@@ -237,7 +267,7 @@ final class Fighter {
                 return IDLE_SEQ[(anim / 5) % 12];
             case WALK: {
                 int dir = ((in & BR) != 0 ? 1 : 0) - ((in & BL) != 0 ? 1 : 0);
-                if (dir == face) return RUN[(anim / 3) % 12];
+                if (dir == face || dir == 0) return RUN[(anim / 3) % 12];
                 return RUN[11 - (anim / 4) % 12];
             }
             case JUMP:
@@ -259,7 +289,7 @@ final class Fighter {
                 if (vy < -5f) return "fl1";
                 if (vy < -1f) return "fl2";
                 if (vy < 4f) return "fl3";
-                if (GROUND - y < 90f && vy > 4f) return "fl6";
+                if (gy() - y < 90f && vy > 4f) return "fl6";
                 return vy < 9f ? "fl4" : "fl5";
             case DOWN:
                 return tick < 5 ? "fl7" : tick < 8 ? "fl9" : tick < 12 ? "fl10" : tick < 28 ? "fl11" : "fl8";
@@ -279,12 +309,23 @@ final class Fighter {
     }
 
     private void faceOpp() {
-        face = opp.x >= x ? 1 : -1;
+        if (opp != null) face = opp.x >= x ? 1 : -1;
     }
 
     void startAtk(int i) {
         Mv m = MV[i];
-        if (!m.air) faceOpp();
+        if (!m.air) {
+            if (!human) {
+                faceOpp();
+            } else {
+                int d = dirNow();
+                if (d != 0) face = d;
+                else if (opp != null && Math.abs(opp.x - x) < 450f && Math.abs(opp.gz - gz) < 150f) faceOpp();
+            }
+        }
+        if (i == M_B) cdB = human ? CD_B : CD_B * 3;
+        if (i == M_C) cdC = human ? CD_C : CD_C * 3;
+        for (int k = 0; k < 8; k++) hitTgt[k] = 0;
         state = ATK;
         mv = i;
         tick = 0;
@@ -316,11 +357,12 @@ final class Fighter {
             startAtk(M_D);
             return true;
         }
-        if (use(BB)) {
+        if (cdB <= 0 && want(BB)) {
+            use(BB);
             startAtk(M_B);
             return true;
         }
-        if (want(BC) && canProj) {
+        if (want(BC) && canProj && cdC <= 0) {
             use(BC);
             startAtk(M_C);
             return true;
@@ -329,7 +371,7 @@ final class Fighter {
             startAtk(M_A1);
             return true;
         }
-        if (use(BU)) {
+        if (use(BJUMP)) {
             state = JUMP;
             vy = -21f;
             vx = dir * 7f;
@@ -341,8 +383,14 @@ final class Fighter {
             return true;
         }
         if (dashCool <= 0 && use(BDASH)) {
-            faceOpp();
-            backDash = dir == -face;
+            if (human) {
+                if (dir != 0) face = dir;
+                backDash = false;
+            } else {
+                faceOpp();
+                backDash = dir == -face;
+            }
+            inv = Math.max(inv, 10);
             state = DASH;
             tick = 0;
             snd(Snd.SWING);
@@ -352,7 +400,7 @@ final class Fighter {
     }
 
     private void land() {
-        y = GROUND;
+        y = gy();
         vy = 0;
         landed = true;
         vsx = 1.22f;
@@ -449,22 +497,32 @@ final class Fighter {
         if (flash > 0) flash--;
         if (inv > 0) inv--;
         if (dashCool > 0) dashCool--;
+        if (cdB > 0) cdB--;
+        if (cdC > 0) cdC--;
+        if (comboT > 0) comboT--;
         int dir = ((in & BR) != 0 ? 1 : 0) - ((in & BL) != 0 ? 1 : 0);
         guarding = false;
         switch (state) {
             case IDLE:
             case WALK: {
-                faceOpp();
-                boolean back = dir != 0 && dir == -face;
+                int zd = ((in & BDN) != 0 ? 1 : 0) - ((in & BU) != 0 ? 1 : 0);
+                if (human) {
+                    if (dir != 0) face = dir;
+                } else {
+                    faceOpp();
+                }
+                boolean back = !human && dir != 0 && dir == -face;
                 if (tryActions(dir)) break;
                 guarding = (in & BGUARD) != 0 || (back && threat);
                 guardT = guarding ? guardT + 1 : 0;
                 if (guarding) {
                     state = IDLE;
                     vx = 0;
-                } else if (dir != 0) {
+                } else if (dir != 0 || zd != 0) {
                     state = WALK;
-                    x += dir * (dir == face ? 8f : 5.5f);
+                    float k = dir != 0 && zd != 0 ? 0.82f : 1f;
+                    x += dir * (dir == face ? 8f : 5.5f) * k;
+                    moveZ(zd * 5f * k);
                 } else {
                     state = IDLE;
                 }
@@ -475,7 +533,7 @@ final class Fighter {
                 x += vx;
                 y += vy;
                 airT++;
-                if (y >= GROUND && vy > 0) {
+                if (y >= gy() && vy > 0) {
                     land();
                     landT = 5;
                     state = IDLE;
@@ -489,7 +547,8 @@ final class Fighter {
                 tick++;
                 float sp = backDash ? 12f - tick * 0.5f : 16f - tick * 0.5f;
                 x += face * (backDash ? -sp : sp);
-                if (backDash && tick < 8) inv = Math.max(inv, 1);
+                moveZ((((in & BDN) != 0 ? 1 : 0) - ((in & BU) != 0 ? 1 : 0)) * 3f);
+                if (tick < 8) inv = Math.max(inv, 1);
                 int total = backDash ? 14 : 16;
                 if (tick >= 8) {
                     if (want(BA) || want(BB) || want(BC) || want(BD)) {
@@ -498,7 +557,7 @@ final class Fighter {
                 }
                 if (tick >= total) {
                     state = IDLE;
-                    dashCool = 8;
+                    dashCool = human ? 22 : 8;
                 }
                 break;
             }
@@ -508,11 +567,15 @@ final class Fighter {
                 int f = frameIdx();
                 if (!m.air) {
                     x += face * m.lunge[f];
+                    if (human && opp != null && Math.abs(opp.x - x) < 450f) {
+                        float dz = opp.gz - gz;
+                        if (Math.abs(dz) > 10f) moveZ(Math.max(-3.5f, Math.min(3.5f, dz)));
+                    }
                 } else {
                     vy += GRAV;
                     x += vx;
                     y += vy;
-                    if (y >= GROUND && vy > 0) {
+                    if (y >= gy() && vy > 0) {
                         land();
                         landT = 5;
                         state = IDLE;
@@ -533,11 +596,11 @@ final class Fighter {
                         startAtk(mv + 1);
                         break;
                     }
-                    if (mv <= M_A3 && use(BB)) {
+                    if (mv <= M_A3 && cdB <= 0 && use(BB)) {
                         startAtk(M_B);
                         break;
                     }
-                    if (mv <= M_A3 && canProj && use(BC)) {
+                    if (mv <= M_A3 && canProj && cdC <= 0 && use(BC)) {
                         startAtk(M_C);
                         break;
                     }
@@ -570,7 +633,7 @@ final class Fighter {
                 vy += GRAV;
                 x += vx;
                 y += vy;
-                if (y >= GROUND && vy > 0) {
+                if (y >= gy() && vy > 0) {
                     land();
                     vx *= 0.6f;
                     tick = 0;
@@ -623,7 +686,7 @@ final class Fighter {
     /** Terapkan serangan. Mengembalikan damage yang masuk. */
     float takeHit(Fighter a, Mv m, int f, boolean blocked) {
         boolean last = f == m.lastAct();
-        float d = m.dmg[f];
+        float d = m.dmg[f] * a.dmgMul;
         if (blocked) {
             d *= 0.1f;
             hp = Math.max(1f, hp - d);
@@ -637,9 +700,10 @@ final class Fighter {
             return d;
         }
         a.combo++;
-        d *= Math.max(0.3f, 1f - 0.12f * (a.combo - 1));
+        d *= Math.max(0.5f, 1f - 0.06f * (a.combo - 1));
+        a.comboT = 100;
         hp -= d;
-        a.meter = Math.min(100f, a.meter + d * 0.12f);
+        a.meter = Math.min(100f, a.meter + d * 0.2f);
         meter = Math.min(100f, meter + d * 0.08f);
         flash = 6;
         boolean air = !ground() || state == LAUNCH;
@@ -656,7 +720,7 @@ final class Fighter {
             if (air) lv = Math.max(lv, -9f);
             vy = ko ? -13f : lv;
             vx = a.face * (m.push + (last ? 2f : 0f)) * (ko ? 1.4f : 1f);
-            y = Math.min(y, GROUND - 2f);
+            y = Math.min(y, gy() - 2f);
         } else {
             state = HIT;
             stun = m.stunHit;
@@ -672,6 +736,7 @@ final class Fighter {
 
     // ===================== AI =====================
     int ai(int diff) {
+        if (opp == null) return 0;
         if (state == ATK && hitMask != 0 && MV[mv].lastAct() >= 0 && mv <= M_A2) {
             if (aiPressT <= 0 && RND.nextFloat() < 0.12f + 0.08f * diff) aiPressT = 2;
             if (aiPressT > 0) {
@@ -688,44 +753,44 @@ final class Fighter {
             }
             return o;
         }
-        float dx = opp.x - x, ad = Math.abs(dx);
+        float dx = opp.x - x, ad = Math.abs(dx), dz = opp.gz - gz;
         int toward = dx > 0 ? BR : BL, away = dx > 0 ? BL : BR;
+        int zm = Math.abs(dz) > 24f ? (dz > 0 ? BDN : BU) : 0;
         float r = RND.nextFloat();
-        int[] react = {20, 11, 5};
+        int[] react = {22, 13, 7};
         int hold = 0, press = 0;
         aiT = react[diff] + RND.nextInt(react[diff]);
-        boolean oppAtk = opp.state == ATK && ad < 330f;
-        float blockChance = diff == 0 ? 0.2f : diff == 1 ? 0.45f : 0.7f;
+        boolean oppAtk = opp.state == ATK && ad < 330f && Math.abs(dz) < 70f;
+        float blockChance = diff == 0 ? 0.2f : diff == 1 ? 0.4f : 0.6f;
         if (!ground()) {
             hold = toward;
-            if (r < 0.4f) press = BA;
+            if (r < 0.3f) press = BA;
         } else if (oppAtk && RND.nextFloat() < blockChance) {
             hold = away | BGUARD;
             aiT = 14;
-        } else if (meter >= 100f && ad < 300f && r < 0.5f) {
-            press = BD;
-        } else if (ad > 480f) {
-            hold = toward;
-            if (r < 0.12f) press = BDASH;
-            else if (r < 0.2f && canProj) press = BC;
-        } else if (ad > 250f) {
-            if (r < 0.28f && canProj) press = BC;
-            else if (r < 0.4f) {
-                hold = toward;
-                press = BDASH;
-            } else if (r < 0.5f) press = BU;
-            else hold = toward;
+        } else if (!aggro) {
+            if (ad < 300f) hold = away;
+            else if (ad > 560f) hold = toward;
+            else if (r < 0.3f) hold = BU;
+            else if (r < 0.6f) hold = BDN;
+            aiT = 16 + RND.nextInt(20);
+        } else if (ad > 430f) {
+            hold = toward | zm;
+            if (r < 0.1f && canProj && cdC <= 0) press = BC;
+            else if (r < 0.18f) press = BDASH;
+        } else if (ad > 240f || Math.abs(dz) > 45f) {
+            hold = (ad > 200f ? toward : 0) | zm;
+            if (r < 0.12f && canProj && cdC <= 0) press = BC;
         } else {
-            if (r < 0.42f) press = BA;
-            else if (r < 0.54f) press = BB;
-            else if (r < 0.64f) {
+            if (r < 0.5f) press = BA;
+            else if (r < 0.62f && cdB <= 0) press = BB;
+            else if (r < 0.72f) {
                 hold = away | BGUARD;
                 aiT = 12;
-            } else if (r < 0.72f) {
+            } else if (r < 0.8f) {
                 hold = away;
                 press = BDASH;
-            } else if (r < 0.8f) press = BU;
-            else hold = toward;
+            } else hold = zm;
         }
         aiHold = hold;
         aiPress = press;

@@ -569,7 +569,7 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         e.human = false;
         e.boss = boss;
         e.maxhp = boss ? 1500f + diff * 300f : 260f + diff * 50f + wave * 40f;
-        e.dmgMul = boss ? 0.65f + 0.1f * diff : 0.35f + 0.1f * diff;
+        e.dmgMul = boss ? 0.8f + 0.1f * diff : 0.5f + 0.1f * diff;
         e.sz = boss ? 1.3f : 1f;
         int id = 1;
         for (; id < 7; id++) {

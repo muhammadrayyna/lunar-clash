@@ -26,12 +26,29 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 /** Layar game: judul, pertarungan, HUD, kontrol sentuh 9 tombol. */
 public class GameView extends SurfaceView implements SurfaceHolder.Callback, Runnable {
     static final float VH = 900f;
-    static final int TITLE = 0, PLAY = 1;
+    static final int TITLE = 0, PLAY = 1, EDIT = 2;
     static final int INTRO = 0, FIGHT = 1, KOWAIT = 2, MATCHEND = 3;
     static final float HUE = 190f;
     static final float STAGE_C = 1000f;
 
     private final Atlas atlas = new Atlas();
+    private final Atlas ui = new Atlas();
+    private final Paint uiP = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    // tata letak kontrol yang bisa diubah: joystick, A, B, C, D, DASH, GUARD
+    static final int CN = 7;
+    static final int[] CBIT = {0, Fighter.BA, Fighter.BB, Fighter.BC, Fighter.BD, Fighter.BDASH, Fighter.BGUARD};
+    static final String[] CNAME = {"JOYSTICK", "A", "B", "C", "D", "DASH", "GUARD"};
+    static final float[] CD0 = {0.40f, 0.26f, 0.20f, 0.20f, 0.22f, 0.18f, 0.18f};
+    static final float[] DXR = {0.36f, 0.20f, 0.44f, 0.34f, 0.62f, 0.66f, 0.86f};   // jarak dari tepi (satuan tinggi layar)
+    static final float[] DYF = {0.72f, 0.74f, 0.84f, 0.52f, 0.60f, 0.84f, 0.62f};
+    private final float[] lx = new float[CN], ly = new float[CN], ls = new float[CN];
+    private float lop = 0.85f;
+    private boolean layCustom;
+    private volatile int sel;
+    private volatile int selPtr = -1;
+    private float grabX, grabY;
+    private int editFrom = TITLE;
+    private volatile float joyX, joyY;
     private final Snd snd = new Snd();
     private final SharedPreferences prefs;
     private final Random rnd = new Random();
@@ -68,6 +85,7 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         float x, y, s0, s1;
         int life, max, idx;
         boolean flip, add;
+        float rot;
     }
 
     static final class Part {
@@ -84,7 +102,7 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
     private static final Fighter.Mv PROJ_MV = new Fighter.Mv();
 
     static {
-        PROJ_MV.fr = new String[]{"cb1"};
+        PROJ_MV.fr = new String[]{"cm2"};
         PROJ_MV.du = new int[]{1};
         PROJ_MV.act = new boolean[]{true};
         PROJ_MV.dmg = new float[]{70f};
@@ -99,6 +117,7 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
     private final Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint addP = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
+    private final Path slot = new Path();
     private final Paint[] spr = new Paint[4]; // p1, p1 kilat, p2, p2 kilat
     private final Paint[] ghost = new Paint[2], prevP = new Paint[2];
     private float camX = STAGE_C, camZ = 1.2f, camKick;
@@ -118,6 +137,8 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         p1.opp = p2;
         p2.opp = p1;
         atlas.load(c);
+        ui.load(c, "ui.png", "ui.txt");
+        loadLayout();
         Fighter.atlas = atlas;
         for (int i = 0; i < 4; i++) spr[i] = mkSprPaint(i >= 2, (i & 1) == 1);
         for (int i = 0; i < 2; i++) {
@@ -197,6 +218,10 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
     }
 
     boolean onBack() {
+        if (screen == EDIT) {
+            exitEdit();
+            return true;
+        }
         if (screen == PLAY) {
             if (phase != MATCHEND) paused = !paused;
             else toTitle();
@@ -222,6 +247,7 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         stageL = STAGE_C - 800f;
         stageR = STAGE_C + 800f;
         makeShaders();
+        if (!layCustom) defaultLayout();
         if (screen == TITLE) toTitle();
     }
 
@@ -284,19 +310,63 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
     }
 
     // ===== input =====
-    /** Posisi tombol: [x, y, radius] x 9, urutan sama dengan bit: kiri kanan lompat A B C D dash guard. */
+    // ===== tata letak kontrol =====
+    private void defaultLayout() {
+        float u = sh;
+        for (int i = 0; i < CN; i++) {
+            float x = i == 0 ? DXR[i] * u : sw - DXR[i] * u;
+            lx[i] = x / sw;
+            ly[i] = DYF[i];
+            ls[i] = 1f;
+        }
+        lop = 0.85f;
+    }
+
+    private void loadLayout() {
+        layCustom = prefs.getBoolean("lay", false);
+        if (layCustom) {
+            for (int i = 0; i < CN; i++) {
+                lx[i] = prefs.getFloat("lx" + i, 0.5f);
+                ly[i] = prefs.getFloat("ly" + i, 0.5f);
+                ls[i] = prefs.getFloat("ls" + i, 1f);
+            }
+            lop = prefs.getFloat("lop", 0.85f);
+        } else {
+            defaultLayout();
+        }
+    }
+
+    private void saveLayout() {
+        SharedPreferences.Editor ed = prefs.edit();
+        ed.putBoolean("lay", layCustom);
+        for (int i = 0; i < CN; i++) {
+            ed.putFloat("lx" + i, lx[i]);
+            ed.putFloat("ly" + i, ly[i]);
+            ed.putFloat("ls" + i, ls[i]);
+        }
+        ed.putFloat("lop", lop);
+        ed.apply();
+    }
+
+    private void enterEdit() {
+        editFrom = screen;
+        screen = EDIT;
+        sel = 0;
+        selPtr = -1;
+        held = 0;
+    }
+
+    private void exitEdit() {
+        saveLayout();
+        screen = editFrom;
+        held = 0;
+        selPtr = -1;
+    }
+
+    /** Posisi kontrol dalam piksel layar: [x, y, radius] x CN. */
     private float[] ctl() {
-        float u = sh * 0.15f;
         float[] c = ctlBuf;
-        set(c, 0, 1.0f * u, sh - 0.95f * u, 0.6f * u);       // kiri
-        set(c, 1, 2.75f * u, sh - 0.95f * u, 0.6f * u);      // kanan
-        set(c, 2, 1.875f * u, sh - 2.5f * u, 0.6f * u);     // lompat
-        set(c, 3, sw - 1.3f * u, sh - 0.95f * u, 0.62f * u); // A
-        set(c, 4, sw - 3.0f * u, sh - 1.0f * u, 0.62f * u);  // B
-        set(c, 5, sw - 1.3f * u, sh - 2.65f * u, 0.62f * u); // C
-        set(c, 6, sw - 3.0f * u, sh - 2.75f * u, 0.62f * u); // D
-        set(c, 7, sw - 4.75f * u, sh - 0.9f * u, 0.55f * u); // dash
-        set(c, 8, sw - 4.75f * u, sh - 2.5f * u, 0.55f * u); // guard
+        for (int i = 0; i < CN; i++) set(c, i, lx[i] * sw, ly[i] * sh, CD0[i] * ls[i] * sh * 0.5f);
         return c;
     }
 
@@ -306,8 +376,60 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         c[k * 3 + 2] = r;
     }
 
+    private boolean onBtnRect(float x, float y) {
+        for (Btn b : btns) {
+            if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return true;
+        }
+        return false;
+    }
+
+    private void editTouch(MotionEvent e) {
+        int act = e.getActionMasked();
+        int ai = e.getActionIndex();
+        float[] c = ctl();
+        if (act == MotionEvent.ACTION_DOWN || act == MotionEvent.ACTION_POINTER_DOWN) {
+            float x = e.getX(ai), y = e.getY(ai);
+            taps.add(new float[]{x, y});
+            if (selPtr < 0 && !onBtnRect(x, y)) {
+                int best = -1;
+                float bs = 1e9f;
+                for (int k = 0; k < CN; k++) {
+                    float d = (float) Math.hypot(x - c[k * 3], y - c[k * 3 + 1]);
+                    float sc2 = d / (c[k * 3 + 2] * 1.15f);
+                    if (sc2 < 1f && sc2 < bs) {
+                        bs = sc2;
+                        best = k;
+                    }
+                }
+                if (best >= 0) {
+                    sel = best;
+                    selPtr = e.getPointerId(ai);
+                    grabX = c[best * 3] - x;
+                    grabY = c[best * 3 + 1] - y;
+                }
+            }
+        } else if (act == MotionEvent.ACTION_MOVE && selPtr >= 0) {
+            int pi = e.findPointerIndex(selPtr);
+            if (pi >= 0) {
+                int k = sel;
+                float r = c[k * 3 + 2];
+                float nx = Math.max(r * 0.6f, Math.min(sw - r * 0.6f, e.getX(pi) + grabX));
+                float ny = Math.max(r * 0.6f, Math.min(sh - r * 0.6f, e.getY(pi) + grabY));
+                lx[k] = nx / sw;
+                ly[k] = ny / sh;
+                layCustom = true;
+            }
+        } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL || act == MotionEvent.ACTION_POINTER_UP) {
+            if (act != MotionEvent.ACTION_POINTER_UP || e.getPointerId(ai) == selPtr) selPtr = -1;
+        }
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent e) {
+        if (screen == EDIT) {
+            editTouch(e);
+            return true;
+        }
         int act = e.getActionMasked();
         int ai = e.getActionIndex();
         if (act == MotionEvent.ACTION_DOWN || act == MotionEvent.ACTION_POINTER_DOWN) {
@@ -315,23 +437,38 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         }
         float[] c = ctl();
         int mask = 0;
+        float jx = 0f, jy = 0f;
         if (act != MotionEvent.ACTION_UP && act != MotionEvent.ACTION_CANCEL) {
             for (int i = 0; i < e.getPointerCount(); i++) {
                 if (act == MotionEvent.ACTION_POINTER_UP && i == ai) continue;
                 float x = e.getX(i), y = e.getY(i);
                 int best = -1;
-                float bd = 1e9f;
-                for (int k = 0; k < Fighter.NB; k++) {
+                float bs = 1e9f;
+                for (int k = 0; k < CN; k++) {
                     float dx = x - c[k * 3], dy = y - c[k * 3 + 1];
                     float d = (float) Math.sqrt(dx * dx + dy * dy);
-                    if (d < c[k * 3 + 2] * 1.35f && d < bd) {
-                        bd = d;
+                    float cap = c[k * 3 + 2] * (k == 0 ? 2.0f : 1.35f);
+                    float scr = d / cap;
+                    if (scr < 1f && scr < bs) {
+                        bs = scr;
                         best = k;
                     }
                 }
-                if (best >= 0) mask |= 1 << best;
+                if (best == 0) {
+                    float r = c[2];
+                    float dx = x - c[0], dy = y - c[1];
+                    if (dx < -0.2f * r) mask |= Fighter.BL;
+                    if (dx > 0.2f * r) mask |= Fighter.BR;
+                    if (dy < -0.5f * r) mask |= Fighter.BU;
+                    jx = Math.max(-1f, Math.min(1f, dx / r));
+                    jy = Math.max(-1f, Math.min(1f, dy / r));
+                } else if (best > 0) {
+                    mask |= CBIT[best];
+                }
             }
         }
+        joyX = jx;
+        joyY = jy;
         held = mask;
         return true;
     }
@@ -362,6 +499,34 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
                 soundOn = !soundOn;
                 prefs.edit().putBoolean("sound", soundOn).apply();
                 applySound();
+                break;
+            case 4:
+            case 24:
+                enterEdit();
+                break;
+            case 30:
+                ls[sel] = Math.max(0.6f, ls[sel] - 0.1f);
+                layCustom = true;
+                break;
+            case 31:
+                ls[sel] = Math.min(1.8f, ls[sel] + 0.1f);
+                layCustom = true;
+                break;
+            case 32:
+                lop = Math.max(0.2f, lop - 0.1f);
+                layCustom = true;
+                break;
+            case 33:
+                lop = Math.min(1f, lop + 0.1f);
+                layCustom = true;
+                break;
+            case 34:
+                layCustom = false;
+                defaultLayout();
+                prefs.edit().putBoolean("lay", false).apply();
+                break;
+            case 35:
+                exitEdit();
                 break;
             case 20:
                 paused = true;
@@ -455,6 +620,7 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
 
     private void step() {
         processTaps();
+        if (screen == EDIT) return;
         if (shake > 0) shake = Math.max(0, shake - 0.8f);
         if (flashScr > 0) flashScr = Math.max(0, flashScr - 0.06f);
         if (ultBanner > 0) ultBanner--;
@@ -594,7 +760,7 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         j.vx = f.face * 13f;
         j.life = 90;
         projs.add(j);
-        fx("vs6", j.x - f.face * 20f, j.y, 1.4f, 2.2f, 9, f.face < 0, true, idx);
+        fx("vf4", j.x - f.face * 20f, j.y, 0.8f, 1.3f, 9, f.face < 0, true, idx);
     }
 
     private void stepProjs(boolean live) {
@@ -659,12 +825,11 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
             parts.add(q);
         }
         if (blocked) {
-            fx("vi2", x, y, 1.0f, 2.2f, 10, false, true, 1);
+            fx("vf9", x, y, 0.35f, 0.9f * big, 10, false, true, 1);
         } else {
-            fx("vi1", x, y, 1.3f * big, 2.4f * big, 9, false, true, 0);
-            fx("vi2", x, y, 1.0f * big, 2.8f * big, 12, false, true, 0);
-            fx("vi3", x, y, 1.2f * big, 2.2f * big, 14, false, true, 0);
-            if (big > 1.2f) fx("vi5", x, y, 1.4f, 3.2f, 11, false, true, 0);
+            fx("vf8", x, y, 0.55f * big, 1.2f * big, 9, false, true, 0);
+            fx("vf9", x, y, 0.4f * big, 1.1f * big, 12, false, true, 0);
+            if (big > 1.2f) fx("vf5", x, y, 0.5f, 0.9f, 10, false, true, 0);
         }
     }
 
@@ -720,14 +885,13 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
             if (f.landed) {
                 f.landed = false;
                 dust(f.x, Fighter.GROUND, 6);
-                fx("vi7", f.x, Fighter.GROUND - 40f, 1.4f, 2.4f, 14, false, false, f.side);
             }
             if (f.state == Fighter.ATK && f.mv == Fighter.M_D && f.tick == 2) {
-                fx("vs5", f.x, f.y - 130f, 2.4f, 3.4f, 40, false, true, f.side);
+                fx("vf11", f.x, f.y - 180f, 1.2f, 1.7f, 36, false, true, f.side);
             }
             if (f.state == Fighter.DASH && f.tick == 1) {
                 int mvd = f.backDash ? -f.face : f.face;
-                fx("vi0", f.x - mvd * 90f, f.y - 110f, 2.2f, 3.0f, 10, mvd < 0, true, f.side);
+                fx("vf7", f.x - mvd * 150f, f.y - 120f, 0.8f, 1.2f, 10, mvd < 0, true, f.side);
             }
             if (f.state == Fighter.DASH && f.tick == 1) dust(f.x, Fighter.GROUND, 5);
             if (f.state == Fighter.DASH && f.tick < 12) {
@@ -797,7 +961,12 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
     }
 
     private void fx(String n, float x, float y, float s0, float s1, int life, boolean flip, boolean add, int idx) {
+        fxr(n, x, y, s0, s1, life, flip, add, idx, 0f);
+    }
+
+    private void fxr(String n, float x, float y, float s0, float s1, int life, boolean flip, boolean add, int idx, float rot) {
         Fx v = new Fx();
+        v.rot = flip ? -rot : rot;
         v.n = n;
         v.x = x;
         v.y = y;
@@ -816,29 +985,28 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         float x = f.x, y = f.y;
         switch (f.mv) {
             case Fighter.M_A1:
-                fx("vs4", x + d * 150f, y - 140f, 2.0f, 2.7f, 9, fl, true, idx);
+                fx("vf6", x + d * 230f, y - 150f, 0.8f, 1.1f, 9, fl, true, idx);
                 break;
             case Fighter.M_A2:
-                fx("vs1", x + d * 80f, y - 200f, 2.6f, 3.1f, 10, fl, true, idx);
+                fxr("vf1", x + d * 110f, y - 220f, 0.9f, 1.3f, 10, fl, true, idx, -25f);
                 break;
             case Fighter.M_A3:
-                fx("vs0", x + d * 120f, y - 110f, 2.6f, 3.2f, 10, fl, true, idx);
+                fxr("vf2", x + d * 150f, y - 110f, 0.9f, 1.3f, 11, fl, true, idx, 50f);
                 break;
             case Fighter.M_B:
-                if (fi == 1) fx("vs2", x + d * 90f, y - 210f, 2.6f, 3.1f, 10, fl, true, idx);
-                else fx("vs3", x + d * 120f, y - 120f, 2.4f, 3.1f, 11, fl, true, idx);
+                if (fi == 1) fx("vf6", x + d * 230f, y - 160f, 0.9f, 1.2f, 9, fl, true, idx);
+                else fxr("vf1", x + d * 130f, y - 150f, 1.0f, 1.4f, 10, fl, true, idx, 15f);
                 break;
             case Fighter.M_D:
-                if (fi == 1) fx("vs2", x + d * 90f, y - 210f, 2.6f, 3.2f, 10, fl, true, idx);
-                else if (fi == 2) fx("vs3", x + d * 120f, y - 120f, 2.4f, 3.2f, 11, fl, true, idx);
+                if (fi == 1) fx("vf7", x + d * 240f, y - 130f, 0.9f, 1.2f, 9, fl, true, idx);
+                else if (fi == 2) fxr("vf2", x + d * 130f, y - 160f, 1.0f, 1.4f, 10, fl, true, idx, -15f);
                 else {
-                    fx("vs6", x + d * 190f, y - 140f, 2.4f, 3.6f, 12, fl, true, idx);
-                    fx("vi6", x + d * 280f, y - 140f, 2.0f, 3.6f, 12, fl, true, idx);
-                    fx("vi5", x + d * 300f, y - 140f, 1.6f, 3.0f, 10, fl, true, idx);
+                    fx("vf5", x + d * 280f, y - 150f, 1.0f, 1.5f, 12, fl, true, idx);
+                    fx("vf8", x + d * 330f, y - 150f, 0.8f, 1.6f, 11, fl, true, idx);
                 }
                 break;
             case Fighter.M_AIR:
-                fx("vs2", x + d * 100f, y - 110f, 2.4f, 3.0f, 10, fl, true, idx);
+                fxr("vf1", x + d * 130f, y - 130f, 0.9f, 1.3f, 10, fl, true, idx, 35f);
                 break;
             default:
                 break;
@@ -871,28 +1039,27 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         c.drawText(s, x, y, tp);
     }
 
-    /** Tombol menu (koordinat dunia); area sentuh disimpan dalam piksel layar. */
+    static final int RED = 0xCC8A2050;
+
+    /** Tombol menu bergambar (koordinat dunia); area sentuh disimpan dalam piksel layar. */
     private void button(Canvas c, int id, String label, float cx, float cy, float w, float h, int col) {
-        float sk = h * 0.25f;
-        path.reset();
-        path.moveTo(cx - w / 2f + sk, cy - h / 2f);
-        path.lineTo(cx + w / 2f + sk, cy - h / 2f);
-        path.lineTo(cx + w / 2f - sk, cy + h / 2f);
-        path.lineTo(cx - w / 2f - sk, cy + h / 2f);
-        path.close();
-        p.setStyle(Paint.Style.FILL);
-        p.setColor(col);
-        c.drawPath(path, p);
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(3f);
-        p.setColor(0xFFFFFFFF);
-        c.drawPath(path, p);
-        p.setStyle(Paint.Style.FILL);
-        txt(c, label, cx, cy + h * 0.17f, h * 0.5f, 0xFFFFFFFF, Paint.Align.CENTER);
+        uiP.setAlpha(255);
+        ui.drawBox(c, col == RED ? "m_red1" : "m_slate1", cx - w / 2f, cy - h / 2f, w, h, uiP);
+        txt(c, label, cx, cy + h * 0.17f, h * 0.46f, 0xFFFFFFFF, Paint.Align.CENTER);
+        addBtn(id, cx - w / 2f, cy - h / 2f, w, h);
+    }
+
+    private void iconBtn(Canvas c, int id, String name, float cx, float cy, float size) {
+        uiP.setAlpha(255);
+        ui.drawBox(c, name, cx - size / 2f, cy - size / 2f, size, size, uiP);
+        addBtn(id, cx - size / 2f - 10f, cy - size / 2f - 10f, size + 20f, size + 20f);
+    }
+
+    private void addBtn(int id, float x, float y, float w, float h) {
         Btn b = new Btn();
-        b.x = (cx - w / 2f - sk) * sc;
-        b.y = (cy - h / 2f) * sc;
-        b.w = (w + 2f * sk) * sc;
+        b.x = x * sc;
+        b.y = y * sc;
+        b.w = w * sc;
         b.h = h * sc;
         b.id = id;
         nextBtns.add(b);
@@ -918,9 +1085,10 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         c.save();
         c.scale(sc, sc);
         if (screen == TITLE) drawTitle(c);
+        else if (screen == EDIT) drawEdit(c);
         else drawHud(c);
         c.restore();
-        if (screen == PLAY) drawControls(c);
+        if (screen == EDIT || (screen == PLAY && !paused && phase != MATCHEND)) drawControls(c);
         if (flashScr > 0) {
             p.setStyle(Paint.Style.FILL);
             p.setColor(((int) (flashScr * 160f) << 24) | 0xFFFFFF);
@@ -1022,7 +1190,7 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
             c.translate(f.x, f.y - 130f);
             c.rotate(f.anim * 9f);
             fxAdd[idx].setAlpha(140);
-            atlas.draw(c, "vs5", 0f, 0f, 2.6f + (f.tick % 6) * 0.05f, false, fxAdd[idx]);
+            atlas.draw(c, "vf9", 0f, 0f, 1.5f + (f.tick % 6) * 0.03f, false, fxAdd[idx]);
             fxAdd[idx].setAlpha(255);
             c.restore();
         }
@@ -1056,9 +1224,9 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
             boolean fl = j.vx < 0;
             float d = fl ? -1f : 1f;
             fxAdd[j.owner].setAlpha(150);
-            atlas.draw(c, "vi0", j.x - d * 120f, j.y, 2.4f, fl, fxAdd[j.owner]);
+            atlas.draw(c, "vf7", j.x - d * 150f, j.y, 0.9f, fl, fxAdd[j.owner]);
             fxAdd[j.owner].setAlpha(255);
-            atlas.draw(c, "vs0", j.x, j.y, 2.6f, fl, fxAdd[j.owner]);
+            atlas.draw(c, "vf5", j.x, j.y, 0.75f, fl, fxAdd[j.owner]);
         }
     }
 
@@ -1067,7 +1235,11 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
             float a = v.life / (float) v.max;
             Paint pp = v.add ? fxAdd[v.idx] : fxNorm[v.idx];
             pp.setAlpha((int) (255f * Math.min(1f, a * 1.8f)));
-            atlas.draw(c, v.n, v.x, v.y, v.s0 + (v.s1 - v.s0) * (1f - a), v.flip, pp);
+            c.save();
+            c.translate(v.x, v.y);
+            if (v.rot != 0f) c.rotate(v.rot);
+            atlas.draw(c, v.n, 0f, 0f, v.s0 + (v.s1 - v.s0) * (1f - a), v.flip, pp);
+            c.restore();
             pp.setAlpha(255);
         }
     }
@@ -1109,110 +1281,137 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         p.setStyle(Paint.Style.FILL);
     }
 
-    private void bar(Canvas c, float x, float y, float w, float h, float frac, int col, boolean right, int bg) {
-        float s = h * 0.5f;
-        frac = Math.max(0f, Math.min(1f, frac));
-        p.setStyle(Paint.Style.FILL);
-        p.setColor(bg);
-        para(c, x, y, w, h, s);
-        if (frac > 0f) {
-            p.setColor(col);
-            if (right) para(c, x + w * (1f - frac), y, w * frac, h, s);
-            else para(c, x, y, w * frac, h, s);
+    private void hudSide(Canvas c, int idx, float hs, float y) {
+        Fighter f = idx == 0 ? p1 : p2;
+        float hp = Math.max(0f, f.hp) / Fighter.MAXHP, lag = Math.max(0f, idx == 0 ? lag1 : lag2) / Fighter.MAXHP;
+        Paint pp = spr[idx * 2];
+        c.save();
+        if (idx == 0) {
+            c.translate(14f, y);
+        } else {
+            c.translate(viewW - 14f, y);
+            c.scale(-1f, 1f);
         }
-    }
-
-    private void para(Canvas c, float x, float y, float w, float h, float s) {
+        c.scale(hs, hs);
+        // potret di lubang cincin
+        boolean hurt = f.flash > 0 || f.hp < 250f;
+        c.save();
         path.reset();
-        path.moveTo(x + s, y);
-        path.lineTo(x + w + s, y);
-        path.lineTo(x + w, y + h);
-        path.lineTo(x, y + h);
-        path.close();
-        c.drawPath(path, p);
+        path.addCircle(163f, 68.5f, 45f, Path.Direction.CW);
+        c.clipPath(path);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0xFF10141C);
+        c.drawRect(110f, 15f, 220f, 125f, p);
+        atlas.drawBox(c, hurt ? "face1" : "face0", 163f - 50f, 68.5f - 52f, 100f, 100f, pp);
+        c.restore();
+        ui.drawBox(c, "hud_hp", 0f, 0f, ui.w("hud_hp"), ui.h("hud_hp"), pp);
+        // isi bar nyawa (slot sudah digelapkan di aset)
+        slot.reset();
+        slot.moveTo(236f, 46.5f);
+        slot.lineTo(593f, 46.5f);
+        slot.lineTo(577f, 69.5f);
+        slot.lineTo(221f, 69.5f);
+        slot.close();
+        c.save();
+        c.clipPath(slot);
+        p.setStyle(Paint.Style.FILL);
+        if (lag > hp) {
+            c.save();
+            c.clipRect(221f, 40f, 221f + 372f * lag, 75f);
+            p.setColor(0xFFFFD870);
+            c.drawRect(221f, 40f, 600f, 75f, p);
+            c.restore();
+        }
+        c.clipRect(221f, 40f, 221f + 372f * hp, 75f);
+        boolean low = f.hp < 250f;
+        p.setColor(low ? 0xFFFF6070 : 0xFF50F0B0);
+        c.drawRect(221f, 40f, 600f, 58f, p);
+        p.setColor(low ? 0xFFD02840 : 0xFF20B880);
+        c.drawRect(221f, 58f, 600f, 75f, p);
+        c.restore();
+        // bar energi
+        c.save();
+        c.translate(318f, 78f);
+        c.scale(0.85f, 0.85f);
+        ui.drawBox(c, "hud_en", 0f, 0f, ui.w("hud_en"), ui.h("hud_en"), pp);
+        float mf = Math.max(0f, Math.min(1f, f.meter / 100f));
+        slot.reset();
+        slot.moveTo(53f, 13.5f);
+        slot.lineTo(273f, 13.5f);
+        slot.lineTo(256f, 33.5f);
+        slot.lineTo(38f, 33.5f);
+        slot.close();
+        c.clipPath(slot);
+        c.clipRect(38f, 10f, 38f + 235f * mf, 36f);
+        boolean full = f.meter >= 100f;
+        int pulse = full ? (int) (40f * Math.sin(f.anim * 0.3f) + 40f) : 0;
+        p.setColor(full ? 0xFFFFC840 : 0xFF38D8FF);
+        c.drawRect(0f, 0f, 300f, 24f, p);
+        p.setColor(full ? (0xFFFFE890 - (pulse << 8)) : 0xFF1890D0);
+        c.drawRect(0f, 24f, 300f, 40f, p);
+        c.restore();
+        c.restore();
+        txt(c, idx == 0 ? "ROSE" : "SHADE", idx == 0 ? 14f + 232f * hs : viewW - 14f - 232f * hs, y + 139f * hs + 24f, 24f, 0xFFFFFFFF,
+                idx == 0 ? Paint.Align.LEFT : Paint.Align.RIGHT);
     }
 
     private void drawHud(Canvas c) {
         float mid = viewW / 2f;
-        float bw = Math.min(640f, mid - 210f);
-        // potret
-        portrait(c, p1, 0, 22f, 18f);
-        portrait(c, p2, 1, viewW - 142f, 18f);
-        // HP
-        float hy = 30f;
-        bar(c, 160f, hy, bw, 34f, lag1 / Fighter.MAXHP, 0xFFFFE070, false, 0xAA000000);
-        bar(c, 160f, hy, bw, 34f, p1.hp / Fighter.MAXHP, p1.hp < 250f ? 0xFFFF4050 : 0xFF40E0A0, false, 0x00000000);
-        bar(c, viewW - 160f - bw, hy, bw, 34f, lag2 / Fighter.MAXHP, 0xFFFFE070, true, 0xAA000000);
-        bar(c, viewW - 160f - bw, hy, bw, 34f, p2.hp / Fighter.MAXHP, p2.hp < 250f ? 0xFFFF4050 : 0xFF40E0A0, true, 0x00000000);
-        // meter
-        int mc1 = p1.meter >= 100f ? 0xFFFF60E0 : 0xFFB070FF;
-        int mc2 = p2.meter >= 100f ? 0xFFFF60E0 : 0xFFB070FF;
-        bar(c, 150f, 74f, bw * 0.6f, 14f, p1.meter / 100f, mc1, false, 0x99000000);
-        bar(c, viewW - 150f - bw * 0.6f, 74f, bw * 0.6f, 14f, p2.meter / 100f, mc2, true, 0x99000000);
-        txt(c, "ROSE", 168f, 112f, 26f, 0xFFFFFFFF, Paint.Align.LEFT);
-        txt(c, "SHADE", viewW - 168f, 112f, 26f, 0xFFFFFFFF, Paint.Align.RIGHT);
+        float hs = Math.min(0.85f, (mid - 100f) / 620f);
+        hudSide(c, 0, hs, 10f);
+        hudSide(c, 1, hs, 10f);
         // waktu
-        txt(c, String.valueOf(Math.max(0, (timer + 59) / 60)), mid, 82f, 64f, 0xFFFFFFFF, Paint.Align.CENTER);
+        uiP.setAlpha(255);
+        ui.drawBox(c, "hud_timer", mid - 68f, 6f, 136f, 135f, uiP);
+        txt(c, String.valueOf(Math.max(0, (timer + 59) / 60)), mid, 88f, 52f, 0xFFFFFFFF, Paint.Align.CENTER);
         for (int i = 0; i < 2; i++) {
             p.setStyle(Paint.Style.FILL);
-            p.setColor(i < p1.wins ? 0xFFFFD060 : 0x66000000);
-            c.drawCircle(mid - 48f - i * 26f, 112f, 9f, p);
-            p.setColor(i < p2.wins ? 0xFFFFD060 : 0x66000000);
-            c.drawCircle(mid + 48f + i * 26f, 112f, 9f, p);
+            p.setColor(i < p1.wins ? 0xFFFFD060 : 0x88000000);
+            c.drawCircle(mid - 34f - i * 26f, 160f, 9f, p);
+            p.setColor(i < p2.wins ? 0xFFFFD060 : 0x88000000);
+            c.drawCircle(mid + 34f + i * 26f, 160f, 9f, p);
         }
-        if (phase != MATCHEND) button(c, 20, "II", mid, 168f, 90f, 44f, 0x99301850);
+        if (phase != MATCHEND && !paused) iconBtn(c, 20, "i_pause", mid, 214f, 62f);
         // kombo
-        if (p1.combo >= 2) txt(c, p1.combo + " HIT", 40f, 250f, 54f, 0xFFFFD060, Paint.Align.LEFT);
-        if (p2.combo >= 2) txt(c, p2.combo + " HIT", viewW - 40f, 250f, 54f, 0xFFFFD060, Paint.Align.RIGHT);
+        if (p1.combo >= 2) txt(c, p1.combo + " HIT", 40f, 270f, 54f, 0xFFFFD060, Paint.Align.LEFT);
+        if (p2.combo >= 2) txt(c, p2.combo + " HIT", viewW - 40f, 270f, 54f, 0xFFFFD060, Paint.Align.RIGHT);
         // pengumuman
         if (phase == INTRO) {
-            if (pt < 55) txt(c, "ROUND " + round, mid, 400f, 120f, 0xFFFFFFFF, Paint.Align.CENTER);
-            else txt(c, "FIGHT!", mid, 400f, 140f, 0xFFFF5060, Paint.Align.CENTER);
+            if (pt < 55) txt(c, "ROUND " + round, mid, 420f, 120f, 0xFFFFFFFF, Paint.Align.CENTER);
+            else txt(c, "FIGHT!", mid, 420f, 140f, 0xFFFF5060, Paint.Align.CENTER);
         } else if (phase == KOWAIT) {
             String s = resultKind == 1 ? "TIME UP" : "K.O.";
             if (roundWinner == 2 && resultKind == 1) s = "DRAW";
-            txt(c, s, mid, 400f, 170f, 0xFFFF5060, Paint.Align.CENTER);
+            txt(c, s, mid, 420f, 170f, 0xFFFF5060, Paint.Align.CENTER);
         }
         if (ultBanner > 0) {
             float a = Math.min(1f, ultBanner / 20f);
             tp.setAlpha((int) (a * 255));
-            txt(c, "ULTIMATE", mid, 300f, 110f, 0xFFFF80C0, Paint.Align.CENTER);
+            txt(c, "ULTIMATE", mid, 330f, 110f, 0xFFFF80C0, Paint.Align.CENTER);
             tp.setAlpha(255);
         }
         if (phase == MATCHEND) {
             p.setStyle(Paint.Style.FILL);
             p.setColor(0xAA000000);
             c.drawRect(0, 0, viewW, VH, p);
+            uiP.setAlpha(255);
+            ui.drawBox(c, "panel", mid - 380f, 200f, 760f, 540f, uiP);
             String s = p1.wins > p2.wins ? "YOU WIN!" : p2.wins > p1.wins ? "YOU LOSE" : "DRAW";
-            txt(c, s, mid, 360f, 150f, p1.wins > p2.wins ? 0xFFFFD060 : 0xFFFF5060, Paint.Align.CENTER);
-            button(c, 22, "REMATCH", mid, 520f, 360f, 84f, 0xCC8A2050);
-            button(c, 23, "MENU", mid, 640f, 360f, 84f, 0xCC30205A);
+            txt(c, s, mid, 360f, 130f, p1.wins > p2.wins ? 0xFFFFD060 : 0xFFFF5060, Paint.Align.CENTER);
+            button(c, 22, "REMATCH", mid, 510f, 400f, 92f, RED);
+            button(c, 23, "MENU", mid, 630f, 400f, 92f, 0);
         } else if (paused) {
             p.setStyle(Paint.Style.FILL);
             p.setColor(0xBB000000);
             c.drawRect(0, 0, viewW, VH, p);
-            txt(c, "PAUSE", mid, 280f, 110f, 0xFFFFFFFF, Paint.Align.CENTER);
-            button(c, 21, "RESUME", mid, 400f, 360f, 84f, 0xCC8A2050);
-            button(c, 22, "RESTART", mid, 520f, 360f, 84f, 0xCC30205A);
-            button(c, 23, "MENU", mid, 640f, 360f, 84f, 0xCC30205A);
+            uiP.setAlpha(255);
+            ui.drawBox(c, "panel", mid - 330f, 130f, 660f, 680f, uiP);
+            txt(c, "PAUSE", mid, 245f, 96f, 0xFFFFFFFF, Paint.Align.CENTER);
+            button(c, 21, "RESUME", mid, 340f, 400f, 88f, RED);
+            button(c, 22, "RESTART", mid, 445f, 400f, 88f, 0);
+            button(c, 24, "ATUR TOMBOL", mid, 550f, 400f, 88f, 0);
+            button(c, 23, "MENU", mid, 655f, 400f, 88f, 0);
         }
-    }
-
-    private void portrait(Canvas c, Fighter f, int idx, float x, float y) {
-        boolean hurt = f.flash > 0 || f.hp < 250f;
-        p.setStyle(Paint.Style.FILL);
-        p.setColor(0xCC1A0C2C);
-        c.drawRect(x - 4f, y - 4f, x + 128f, y + 128f, p);
-        Paint pp = spr[idx * 2];
-        c.save();
-        if (idx == 1) c.scale(-1f, 1f, x + 62f, y);
-        atlas.drawBox(c, hurt ? "face1" : "face0", x, y, 124f, 124f, pp);
-        c.restore();
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(4f);
-        p.setColor(idx == 0 ? 0xFFFF7090 : 0xFF70C8FF);
-        c.drawRect(x - 4f, y - 4f, x + 128f, y + 128f, p);
-        p.setStyle(Paint.Style.FILL);
     }
 
     private void drawTitle(Canvas c) {
@@ -1220,61 +1419,84 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         p.setStyle(Paint.Style.FILL);
         p.setColor(0x55000000);
         c.drawRect(0, 0, viewW, VH, p);
-        txt(c, "LUNAR CLASH", mid, 200f, 150f, 0xFFFFFFFF, Paint.Align.CENTER);
-        txt(c, "ROSE  vs  SHADE", mid, 270f, 44f, 0xFFFF90B0, Paint.Align.CENTER);
-        button(c, 1, "START", mid, 450f, 380f, 90f, 0xCC8A2050);
+        txt(c, "LUNAR CLASH", mid, 190f, 150f, 0xFFFFFFFF, Paint.Align.CENTER);
+        txt(c, "ROSE  vs  SHADE", mid, 260f, 44f, 0xFFFF90B0, Paint.Align.CENTER);
+        button(c, 1, "START", mid, 410f, 420f, 100f, RED);
         String[] dn = {"EASY", "NORMAL", "HARD"};
-        button(c, 2, "AI: " + dn[diff], mid, 570f, 380f, 76f, 0xCC30205A);
-        button(c, 3, soundOn ? "SOUND: ON" : "SOUND: OFF", mid, 670f, 380f, 76f, 0xCC30205A);
-        txt(c, "A A A = kombo   C = tembakan   D = ultimate (meter penuh)", mid, 800f, 30f, 0xFFFFFFFF, Paint.Align.CENTER);
+        button(c, 2, "AI: " + dn[diff], mid, 520f, 420f, 84f, 0);
+        button(c, 3, soundOn ? "SOUND: ON" : "SOUND: OFF", mid, 615f, 420f, 84f, 0);
+        button(c, 4, "ATUR TOMBOL", mid, 710f, 420f, 84f, 0);
+        txt(c, "A A A = kombo   C = tembakan   D = ultimate (meter penuh)", mid, 830f, 30f, 0xFFFFFFFF, Paint.Align.CENTER);
+    }
+
+    private void drawEdit(Canvas c) {
+        float mid = viewW / 2f;
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0x88000000);
+        c.drawRect(0, 0, viewW, VH, p);
+        txt(c, "ATUR TOMBOL", mid, 62f, 46f, 0xFFFFFFFF, Paint.Align.CENTER);
+        button(c, 30, "UKURAN -", mid - 270f, 120f, 250f, 64f, 0);
+        button(c, 31, "UKURAN +", mid, 120f, 250f, 64f, 0);
+        button(c, 34, "RESET", mid + 270f, 120f, 250f, 64f, 0);
+        button(c, 32, "OPASITAS -", mid - 270f, 200f, 250f, 64f, 0);
+        button(c, 33, "OPASITAS +", mid, 200f, 250f, 64f, 0);
+        button(c, 35, "SELESAI", mid + 270f, 200f, 250f, 64f, RED);
+        int k = sel;
+        txt(c, CNAME[k] + "   ukuran " + Math.round(ls[k] * 100f) + "%   opasitas " + Math.round(lop * 100f) + "%", mid, 272f, 28f, 0xFFFFE060, Paint.Align.CENTER);
+        txt(c, "Seret tombol untuk memindah, ketuk untuk memilih", mid, 312f, 24f, 0xFFFFFFFF, Paint.Align.CENTER);
     }
 
     private void drawControls(Canvas c) {
         float[] k = ctl();
-        String[] lb = {"", "", "", "A", "B", "C", "D", "DASH", "GUARD"};
-        int[] col = {0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFF8090, 0xFFFFB050, 0xFF60D8FF, 0xFFFF70E0, 0xFF80FF90, 0xFF80A0FF};
+        boolean ed = screen == EDIT;
         int h = held;
-        for (int i = 0; i < Fighter.NB; i++) {
+        String[] nm = {"", "b_a", "b_sub", "b_sub", "b_ult", "b_dash", "b_guard"};
+        String[] lt = {"", "A", "B", "C", "D", "", ""};
+        for (int i = 0; i < CN; i++) {
             float x = k[i * 3], y = k[i * 3 + 1], r = k[i * 3 + 2];
-            boolean on = (h >> i & 1) != 0;
-            boolean ready = i == 6 && p1.meter >= 100f;
-            p.setStyle(Paint.Style.FILL);
-            p.setColor(on ? 0x88FFFFFF : 0x44000000);
-            c.drawCircle(x, y, r, p);
-            p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(ready ? r * 0.12f : r * 0.07f);
-            p.setColor(col[i]);
-            p.setAlpha(ready ? 255 : on ? 255 : 170);
-            c.drawCircle(x, y, r, p);
-            p.setAlpha(255);
-            p.setStyle(Paint.Style.FILL);
-            p.setColor(on ? 0xFF000000 : 0xDDFFFFFF);
-            if (i < 3) {
-                float s = r * 0.42f;
-                path.reset();
-                if (i == 0) {
-                    path.moveTo(x - s, y);
-                    path.lineTo(x + s * 0.8f, y - s);
-                    path.lineTo(x + s * 0.8f, y + s);
-                } else if (i == 1) {
-                    path.moveTo(x + s, y);
-                    path.lineTo(x - s * 0.8f, y - s);
-                    path.lineTo(x - s * 0.8f, y + s);
-                } else {
-                    path.moveTo(x, y - s);
-                    path.lineTo(x - s, y + s * 0.8f);
-                    path.lineTo(x + s, y + s * 0.8f);
-                }
-                path.close();
-                c.drawPath(path, p);
+            boolean on = !ed && (h & (i == 0 ? 7 : CBIT[i])) != 0;
+            int al = (int) (255f * Math.max(ed ? 0.4f : 0f, on ? 1f : lop));
+            uiP.setAlpha(al);
+            if (i == 0) {
+                ui.drawBox(c, "j_ring", x - r, y - r, 2f * r, 2f * r, uiP);
+                float kx = ed ? 0f : joyX * r * 0.45f, ky = ed ? 0f : joyY * r * 0.45f;
+                float kr = r * 0.5f;
+                uiP.setAlpha(on ? 255 : al);
+                ui.drawBox(c, "j_knob", x + kx - kr, y + ky - kr, 2f * kr, 2f * kr, uiP);
             } else {
-                float ts = i >= 7 ? r * 0.42f : r * 0.9f;
-                tp.setTextAlign(Paint.Align.CENTER);
-                tp.setStyle(Paint.Style.FILL);
-                tp.setTextSize(ts);
-                tp.setColor(on ? 0xFF000000 : 0xFFFFFFFF);
-                c.drawText(lb[i], x, y + ts * 0.35f, tp);
+                float rr = on ? r * 0.92f : r;
+                ui.drawBox(c, nm[i], x - rr, y - rr, 2f * rr, 2f * rr, uiP);
+                if (i == 4 && !ed) {
+                    boolean ready = p1.meter >= 100f;
+                    if (!ready) {
+                        p.setStyle(Paint.Style.FILL);
+                        p.setColor(((int) (al * 0.5f) << 24));
+                        c.drawCircle(x, y, rr * 0.96f, p);
+                    }
+                    p.setStyle(Paint.Style.STROKE);
+                    p.setStrokeWidth(r * 0.09f);
+                    p.setColor(ready ? 0xFFFFC840 : 0xFF38D8FF);
+                    p.setAlpha(ready ? 160 + (int) (95f * Math.sin(p1.anim * 0.3f)) : al);
+                    c.drawArc(x - r * 1.06f, y - r * 1.06f, x + r * 1.06f, y + r * 1.06f, -90f, ready ? 360f : p1.meter * 3.6f, false, p);
+                    p.setAlpha(255);
+                    p.setStyle(Paint.Style.FILL);
+                }
+                if (!lt[i].isEmpty()) {
+                    tp.setAlpha(al);
+                    txt(c, lt[i], x + r * 0.62f, y - r * 0.5f, r * 0.55f, 0xFFFFFFFF, Paint.Align.CENTER);
+                    tp.setAlpha(255);
+                }
+            }
+            if (ed) {
+                p.setStyle(Paint.Style.STROKE);
+                boolean sl = i == sel;
+                p.setStrokeWidth(sl ? 7f : 3f);
+                p.setColor(sl ? 0xFFFFE060 : 0x88FFFFFF);
+                c.drawCircle(x, y, r * 1.08f, p);
+                p.setStyle(Paint.Style.FILL);
+                txt(c, CNAME[i], x, y + r * 1.08f + 28f, 26f, sl ? 0xFFFFE060 : 0xFFFFFFFF, Paint.Align.CENTER);
             }
         }
+        uiP.setAlpha(255);
     }
 }

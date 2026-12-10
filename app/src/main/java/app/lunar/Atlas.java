@@ -23,20 +23,24 @@ final class Atlas {
     boolean ok;
 
     void load(Context c) {
+        load(c, "atlas.png", "atlas.txt");
+    }
+
+    void load(Context c, String png, String txt) {
         try {
-            InputStream in = c.getAssets().open("atlas.png");
+            InputStream in = c.getAssets().open(png);
             BitmapFactory.Options o = new BitmapFactory.Options();
             o.inScaled = false;
             bm = BitmapFactory.decodeStream(in, null, o);
             in.close();
-            BufferedReader r = new BufferedReader(new InputStreamReader(c.getAssets().open("atlas.txt")));
+            BufferedReader r = new BufferedReader(new InputStreamReader(c.getAssets().open(txt)));
             String ln;
             while ((ln = r.readLine()) != null) {
                 String[] p = ln.trim().split(" ");
                 if (p.length == 7 || p.length == 8) {
                     if (p.length == 8) mul.put(p[0], Float.parseFloat(p[7]));
                     int[] a = new int[6];
-                    for (int i = 0; i < 6; i++) a[i] = Integer.parseInt(p[i + 1]);
+                    for (int i = 0; i < 6; i++) a[i] = Math.round(Float.parseFloat(p[i + 1]));
                     map.put(p[0], a);
                 }
             }
@@ -45,6 +49,17 @@ final class Atlas {
         } catch (Throwable e) {
             ok = false;
         }
+    }
+
+    /** Lebar dan tinggi frame (piksel atlas), 0 bila tidak ada. */
+    int w(String n) {
+        int[] a = map.get(n);
+        return a == null ? 0 : a[2];
+    }
+
+    int h(String n) {
+        int[] a = map.get(n);
+        return a == null ? 0 : a[3];
     }
 
     boolean has(String n) {
